@@ -11,9 +11,9 @@ Set up the project skeleton, the dependencies and the config system, and define 
 - Package skeleton `deep_mermaid/` with empty subpackages `data/`, `modeling/`, `eval/`
 - `deep_mermaid/config.py`: typed dataclasses + YAML loader + CLI dot-overrides
 - `configs/baseline.yaml` containing every setting from the roadmap, with the dataset entry left as a placeholder
-- `deep_mermaid/types.py`: the `Example` and `Batch` contracts
+- `deep_mermaid/contracts.py`: the `Example` and `Batch` contracts
 - `deep_mermaid/utils.py`: `set_seed()`
-- pytest setup (`pytest.ini`, `tests/test_config.py`, `tests/test_types.py`)
+- pytest setup (`pytest.ini`, `tests/test_config.py`, `tests/test_contracts.py`)
 - README: setup instructions + repo layout
 
 **Out**
@@ -27,7 +27,7 @@ pytest.ini
 configs/baseline.yaml
 deep_mermaid/__init__.py
 deep_mermaid/config.py
-deep_mermaid/types.py
+deep_mermaid/contracts.py
 deep_mermaid/utils.py
 deep_mermaid/data/__init__.py
 deep_mermaid/modeling/__init__.py
@@ -35,7 +35,7 @@ deep_mermaid/eval/__init__.py
 scripts/.gitkeep
 tests/__init__.py
 tests/test_config.py
-tests/test_types.py
+tests/test_contracts.py
 README.md                     (updated)
 docs/plans/00-roadmap.md      (master plan, for reference)
 docs/plans/01-scaffolding.md  (this file)
@@ -102,7 +102,7 @@ The API:
 - `config_to_dict(cfg) -> dict`, used to save the resolved config next to checkpoints
 - Unknown keys raise an error, so typos are caught.
 
-### Data contract (`deep_mermaid/types.py`)
+### Data contract (`deep_mermaid/contracts.py`)
 ```python
 class Example(TypedDict):        # output of PR 2 preprocessing; input to PR 6 eval
     text: str
@@ -129,7 +129,7 @@ Shapes are fixed: `tgt_in[:, t]` predicts `labels[:, t]`.
   - overrides are applied and type-cast (`train.lr=1e-4` → float)
   - an unknown key raises an error
   - `config_to_dict` round-trips
-- `test_types.py`: `Batch.to("cpu")` keeps every field, and a hand-built batch passes a shape-consistency check helper (`Batch.validate()`)
+- `test_contracts.py`: `Batch.to("cpu")` keeps every field, and a hand-built batch passes a shape-consistency check helper (`Batch.validate()`)
 
 ## Acceptance criteria
 - `pip install -r requirements.txt` succeeds in a fresh Python 3.10+ venv.

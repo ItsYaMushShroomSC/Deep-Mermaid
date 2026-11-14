@@ -142,7 +142,7 @@ PR 1 gets the same gate. This master plan is only the overall roadmap; each PR's
 
 | PR | Branch | Contents | Depends on | Acceptance |
 |---|---|---|---|---|
-| 1 | `baseline/01-scaffolding` | `requirements.txt`, package skeleton, `config.py` + `configs/baseline.yaml`, pytest setup, **batch contract** in `deep_mermaid/types.py` (`Example` = {text, code, diagram_type, source}; `Batch` = {src_ids, src_mask, tgt_in, labels, diagram_type}) | — | `pip install -r requirements.txt` works; config loads; empty test suite passes |
+| 1 | `baseline/01-scaffolding` | `requirements.txt`, package skeleton, `config.py` + `configs/baseline.yaml`, pytest setup, **batch contract** in `deep_mermaid/contracts.py` (`Example` = {text, code, diagram_type, source}; `Batch` = {src_ids, src_mask, tgt_in, labels, diagram_type}) | — | `pip install -r requirements.txt` works; config loads; empty test suite passes |
 | 2 | `baseline/02-data` | registry, preprocess (fences, type inference, type filter, length drop, dedupe/leak check), stratified split, dataset + collate, `inspect_data.py` | 1 | unit tests pass; `inspect_data.py` prints stats for the chosen dataset |
 | 3 | `baseline/03-model` | frozen encoder + instruct prefix, bridge, decoder, seq2seq loss, `generate()` (temperature/greedy, seeded) | 1 | forward gives a finite loss; causal-mask test; encoder has 0 trainable params |
 | 4 | `baseline/04-eval-tools` | Node validator (pinned mermaid), Python wrapper, BLEU/chrF/EM, type accuracy + confusion table, per-type aggregation | 1 | valid/invalid snippets classified correctly; metric tests on fixtures |
