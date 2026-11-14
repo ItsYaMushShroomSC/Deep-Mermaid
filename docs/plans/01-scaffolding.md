@@ -51,20 +51,21 @@ accelerate>=0.33
 datasets>=2.20
 sacrebleu>=2.4
 pyyaml>=6.0
-tensorboard>=2.16
+wandb>=0.17
+tensorboard>=2.16     # fallback logger
 pytest>=8.0
-# optional: wandb
 ```
 
 ### Config (`deep_mermaid/config.py`)
-Nested dataclasses: `Config(data, model, train, generation, eval, seed, output_dir)`.
+Nested dataclasses: `Config(data, model, train, generation, eval, wandb, seed, output_dir)`.
 
 | Section | Key fields (defaults) |
 |---|---|
 | `DatasetSpec` | `name`, `config=None`, `splits={train,val,test}` (values may be `None` → auto split), `text_field`, `code_field`, `type_field=None` |
 | `DataConfig` | `datasets: list[DatasetSpec]`, `split_ratios=(0.8,0.1,0.1)`, `max_src_len=128`, `max_tgt_len=512`, `include_types=None`, `exclude_types=[]`, `strip_init_directives=False`, `instruct_prefix="Instruct: Describe a Mermaid diagram to generate\nQuery: "` |
 | `ModelConfig` | `encoder_name="Qwen/Qwen3-Embedding-0.6B"`, `freeze_encoder=True`, `d_model=512`, `n_layers=6`, `n_heads=8`, `d_ff=2048`, `dropout=0.1`, `max_tgt_positions=512`, `tie_embeddings=True` |
-| `TrainConfig` | `batch_size=16`, `grad_accum=1`, `lr=3e-4`, `weight_decay=0.01`, `betas=(0.9,0.98)`, `warmup_steps=1000`, `max_steps=20000`, `grad_clip=1.0`, `label_smoothing=0.1`, `mixed_precision="bf16"`, `eval_every=500`, `gen_eval_every=2000`, `gen_eval_samples=200`, `early_stopping_patience=5`, `gradient_checkpointing=False`, `log_with="tensorboard"` |
+| `TrainConfig` | `batch_size=16`, `grad_accum=1`, `lr=3e-4`, `weight_decay=0.01`, `betas=(0.9,0.98)`, `warmup_steps=1000`, `max_steps=20000`, `grad_clip=1.0`, `label_smoothing=0.1`, `mixed_precision="bf16"`, `eval_every=500`, `gen_eval_every=2000`, `gen_eval_samples=200`, `early_stopping_patience=5`, `gradient_checkpointing=False`, `log_with="wandb"` (`"tensorboard"`/`"none"` also allowed) |
+| `WandbConfig` | `project="deep-mermaid"`, `entity=None` (your default entity; set to the team entity to share runs), `run_name=None` (auto), `tags=["baseline"]`, `log_model=True` (upload checkpoints as artifacts in the same run), `log_model_aliases=["best","latest"]` |
 | `GenerationConfig` | `temperature=1.0` (0 → greedy), `top_p=None`, `max_new_tokens=512`, `n_samples=1`, `seed=0` |
 
 ### Dataset: `Celiadraw/text-to-mermaid`

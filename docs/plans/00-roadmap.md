@@ -12,6 +12,7 @@ Decisions already made:
 - Decoder vocab: the **full Qwen vocab**, with no trimming or custom BPE
 - Input: **text only**, with no diagram-type hint
 - Best checkpoint chosen by **val loss**
+- **Weights & Biases by default**: metrics go to a W&B run, and trained model checkpoints are uploaded as W&B model artifacts **under that same run**
 - Environment: **pip + requirements.txt**
 - Encoder input uses Qwen3-Embedding's instruct format: `"Instruct: Describe a Mermaid diagram to generate\nQuery: <text>"`
 - Encoder states are computed **on the fly** for each batch, with no disk caching
@@ -93,7 +94,13 @@ requirements.txt
 - Uses `Accelerator(mixed_precision="bf16", gradient_accumulation_steps=…)`.
 - Optimizer: AdamW (lr 3e-4, wd 0.01, betas 0.9/0.98) over **trainable params only**, with linear warmup (~1k steps) followed by cosine decay. Gradient clipping at 1.0.
 - Evaluates val loss/perplexity every N steps. Every M steps it also runs a small generation sample (~200 val examples) for BLEU and validity. The checkpoint with the best val loss is saved. Checkpoints contain the decoder, bridge and optimizer state, but **not the frozen encoder**.
-- Logging: tensorboard by default, with optional wandb. Seeds are fixed, and the resolved config is saved next to each checkpoint.
+- **Logging: W&B by default** (`train.log_with="wandb"`) through accelerate's tracker. The resolved config is the run config. Train loss, lr, grad norm, val loss/ppl and the gen-eval metrics (BLEU/chrF/validity/type accuracy, overall and per type) are logged by step. A small `wandb.Table` of sample generations is logged at each gen eval. `log_with="tensorboard"` or `"none"` remain available for offline debugging.
+- **Model checkpoints go to W&B under the same run.** On each new best val loss, the checkpoint dir is uploaded with `run.log_artifact(...)` as artifact `model-<run_id>` (type `model`) with aliases `best` + `step-<N>`; the final checkpoint gets `latest`. W&B deduplicates files, so repeated uploads only add what changed.
+  - **Artifact contents:** decoder + bridge weights (`safetensors`), the resolved config, and `meta.json` (encoder name, tokenizer name, step, val loss, W&B run id).
+  - **Not uploaded:** the frozen encoder, which is re-downloaded from HF by name, and the optimizer state.
+  - Full checkpoints including optimizer state stay on local disk under `output_dir` for resuming.
+- `evaluate.py --ckpt` accepts a local path or a W&B artifact ref (`<entity>/<project>/model-<run_id>:best`). It resumes the **training run** (`wandb.init(id=<run_id>, resume="must")`) and logs test metrics under `test/*`, plus the predictions table, so training, model and test results all live in one run.
+- Seeds are fixed. Setup: `wandb login` once (or `WANDB_API_KEY`). `WANDB_MODE=offline` works without network access, and runs sync later.
 - Compute-agnostic knobs: `batch_size`, `grad_accum`, `max_src_len`, `max_tgt_len` and `gradient_checkpointing` all live in config.
 
 ## Evaluation (`scripts/evaluate.py`)
@@ -108,7 +115,7 @@ requirements.txt
 - Output: `metrics.json` plus a printed per-type table.
 
 ## Dependencies (`requirements.txt`)
-`torch`, `transformers>=4.51` (Qwen3 support), `accelerate`, `datasets`, `sacrebleu`, `pyyaml`, `tensorboard`, `pytest`, optional `wandb`. The validator also needs Node.js with `mermaid` and `jsdom`.
+`torch`, `transformers>=4.51` (Qwen3 support), `accelerate`, `datasets`, `sacrebleu`, `pyyaml`, `wandb`, `tensorboard`, `pytest`. The validator also needs Node.js with `mermaid` and `jsdom`.
 
 ## Verification
 1. `pytest tests/` covers:
@@ -139,7 +146,7 @@ PR 1 gets the same gate. This master plan is only the overall roadmap; each PR's
 | 2 | `baseline/02-data` | registry, preprocess (fences, type inference, type filter, length drop, dedupe/leak check), stratified split, dataset + collate, `inspect_data.py` | 1 | unit tests pass; `inspect_data.py` prints stats for the chosen dataset |
 | 3 | `baseline/03-model` | frozen encoder + instruct prefix, bridge, decoder, seq2seq loss, `generate()` (temperature/greedy, seeded) | 1 | forward gives a finite loss; causal-mask test; encoder has 0 trainable params |
 | 4 | `baseline/04-eval-tools` | Node validator (pinned mermaid), Python wrapper, BLEU/chrF/EM, type accuracy + confusion table, per-type aggregation | 1 | valid/invalid snippets classified correctly; metric tests on fixtures |
-| 5 | `baseline/05-train` | `train.py` (accelerate, AdamW + warmup/cosine, eval, early stopping, best-ckpt by val loss, tensorboard) | 2, 3 | `--overfit 32` drives loss to ~0 and reproduces the targets |
+| 5 | `baseline/05-train` | `train.py` (accelerate, AdamW + warmup/cosine, eval, early stopping, best-ckpt by val loss, W&B logging + model artifacts in the same run) | 2, 3 | `--overfit 32` drives loss to ~0 and reproduces the targets |
 | 6 | `baseline/06-evaluate` | `evaluate.py` → `predictions.jsonl` + `metrics.json` + per-type table; README "Baseline results" section | 4, 5 | test-split metrics recorded for the trained baseline |
 
 Commits and PR bodies use the attribution lines from the session config.
