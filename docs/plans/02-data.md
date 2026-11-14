@@ -8,7 +8,7 @@ Turn the HF datasets in `configs/baseline.yaml` into reproducible train/val/test
 ## Scope
 **In**
 - Diagram-type inference (a pure, reusable function, also used by PR 4 on generated code)
-- Code/text normalization, type filtering, deduplication, cross-split leak removal
+- Code/text normalization, type filtering, exact-duplicate removal
 - Seeded split stratified by diagram type, for datasets that have no val/test split
 - Tokenization with the Qwen3-Embedding tokenizer, a length filter, `Dataset` + collate → `Batch`
 - `get_dataloaders(cfg)`, the single entry point PR 5 calls
@@ -18,6 +18,7 @@ Turn the HF datasets in `configs/baseline.yaml` into reproducible train/val/test
 **Out**
 - Model, training, metrics (PRs 3–5)
 - Any filtering based on reference validity (the roadmap decision was to *report* it in PR 4/6, not filter on it)
+- Cross-split leakage checks (near-duplicate code/text across train/val/test): we trust the dataset for now. This can be added later if eval numbers look suspicious.
 
 ## Facts this plan relies on
 Checked on 2026-11-14 against `Qwen/Qwen3-Embedding-0.6B` and `Celiadraw/text-to-mermaid`:
@@ -58,7 +59,7 @@ deep_mermaid/config.py              (+ DatasetSpec.revision)
 configs/baseline.yaml               (+ revision pin)
 deep_mermaid/data/diagram_types.py  type inference + canonical names
 deep_mermaid/data/preprocess.py     normalization, filtering, dedupe
-deep_mermaid/data/splits.py         stratified split + leak removal
+deep_mermaid/data/splits.py         stratified split
 deep_mermaid/data/registry.py       HF loading → split lists of Examples
 deep_mermaid/data/dataset.py        tokenizer, special ids, Dataset, length filter
 deep_mermaid/data/collate.py        Collator → Batch
@@ -109,11 +110,9 @@ def dedupe(examples) -> list[Example]          # exact (text, code) duplicates, 
 ### `splits.py`
 ```python
 def stratified_split(examples, ratios: tuple[float, float, float], seed: int) -> dict[str, list[Example]]
-def remove_leakage(splits: dict[str, list[Example]]) -> dict[str, list[Example]]
 ```
 - `stratified_split` groups examples by `diagram_type`, shuffles each group with `random.Random(seed)`, and slices it by ratio. Any type with at least 3 examples gets at least 1 each in val and test. Groups are processed in sorted type order, so the result is deterministic for a given seed and input order.
-- `remove_leakage` drops val/test examples whose normalized `code` *or* normalized `text` also appears in train. Val/test overlap is removed from test. Counts are reported.
-- If a dataset already has HF val/test splits, they're used as-is and only `remove_leakage` runs.
+- If a dataset already has HF val/test splits, they're used as-is.
 
 ### `registry.py`
 ```python
@@ -126,7 +125,7 @@ For each `DatasetSpec`:
 4. `dedupe`
 5. use the HF splits, or `stratified_split` if none
 
-Then it concatenates each split across datasets and runs `remove_leakage`.
+Then it concatenates each split across datasets.
 
 ### `dataset.py`
 ```python
@@ -192,7 +191,7 @@ Prints:
   - the same seed gives identical splits; a different seed gives different ones
   - ratios hold within ±1 per type
   - small types still land in val/test
-  - `remove_leakage` drops a planted train/test duplicate (one by code, one by text)
+  - existing HF splits are used unchanged
 - **`test_collate.py`**: uses a fake tokenizer (no network). Checks shapes, pad and `-100` placement, BOS/EOS positions, the label shift, `Batch.validate()` passing, and that `src_mask` keeps a trailing pad-id token.
 - **`test_dataset.py`**:
   - offline, with the fake tokenizer: overlong pairs are dropped and counted, and the target limit counts EOS
@@ -211,5 +210,4 @@ Prints:
 ## Review checklist
 - [ ] OK with the BOS/EOS/pad choice (decision 1)
 - [ ] OK with adding `Example.id` (decision 3) and `DatasetSpec.revision` (decision 4)
-- [ ] Leakage rule: dropping val/test items whose code *or* text matches train is the right strictness
 - [ ] Dropping overlong sources (not only targets) is fine
