@@ -31,7 +31,7 @@ Unknown keys raise an error, so typos fail fast.
 configs/            experiment configs (YAML)
 deep_mermaid/
   config.py         typed config + YAML loading + CLI overrides
-  types.py          shared data contract (Example, Batch)
+  contracts.py      shared data contract (Example, Batch)
   utils.py          seeding and small helpers
   data/             dataset loading, preprocessing, collate     (PR 2)
   modeling/         encoder, decoder, seq2seq                   (PR 3)

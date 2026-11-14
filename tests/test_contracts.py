@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from deep_mermaid.types import IGNORE_INDEX, Batch, Example
+from deep_mermaid.contracts import IGNORE_INDEX, Batch, Example
 
 
 def make_batch() -> Batch:

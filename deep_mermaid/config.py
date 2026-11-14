@@ -234,16 +234,26 @@ def _apply_override(tree: dict, override: str) -> None:
     node: Any = tree
     for i, part in enumerate(parts[:-1]):
         if isinstance(node, list):
-            node = node[int(part)]
+            node = node[_list_index(node, part, key)]
         else:
             node = node.setdefault(part, {})
         if not isinstance(node, (dict, list)):
             raise ConfigError(f"override {key!r}: {'.'.join(parts[: i + 1])} is not a section")
     last = parts[-1]
     if isinstance(node, list):
-        node[int(last)] = value
+        node[_list_index(node, last, key)] = value
     else:
         node[last] = value
+
+
+def _list_index(node: list, part: str, key: str) -> int:
+    try:
+        idx = int(part)
+    except ValueError:
+        raise ConfigError(f"override {key!r}: {part!r} must be a list index") from None
+    if not 0 <= idx < len(node):
+        raise ConfigError(f"override {key!r}: index {idx} out of range (list has {len(node)} items)")
+    return idx
 
 
 # ---------------------------------------------------------------------------

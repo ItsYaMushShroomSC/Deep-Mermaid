@@ -85,6 +85,9 @@ def test_unknown_keys_raise(bad):
     "train.gradient_checkpointing=maybe",
     "model.n_layers=2.5",
     "train.nope=1",
+    "data.datasets.5.name=x",       # list index out of range
+    "data.datasets.first.name=x",   # non-integer list index
+    "data.datasets.-1.name=x",      # negative index
 ])
 def test_bad_overrides_raise(override):
     with pytest.raises(ConfigError):
