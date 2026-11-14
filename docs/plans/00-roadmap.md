@@ -86,7 +86,7 @@ requirements.txt
   - **tied** input/output embeddings over the Qwen vocab (~151k × 512 ≈ 78M params, the largest decoder component)
 
   All of this is set from config so it can be scaled up later.
-- **Loss**: cross-entropy with `ignore_index=-100` and label smoothing 0.1 (configurable)
+- **Loss**: cross-entropy over real target positions only. Label smoothing defaults to **0.0**, because smoothing combined with T=1.0 sampling would inject random tokens (see 03-model.md).
 - **generate()**: temperature sampling (`temperature=1.0`, optional `top_p`), with `temperature=0` meaning greedy, plus `max_new_tokens`. Generation uses a fixed RNG seed so eval runs can be reproduced. `n_samples` (default 1) lets eval average metrics over several samples to reduce sampling noise. No KV cache for v1; it can be added if eval turns out to be slow.
 - **Small-data regularization** (~7.8k train pairs, decoder trained from scratch): dropout 0.1–0.2, weight decay, early stopping on val loss (patience in config), and decoder size set from config so it can be shrunk to 4 layers × 384 if it overfits.
 
