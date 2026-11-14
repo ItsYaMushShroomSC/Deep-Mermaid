@@ -8,7 +8,7 @@ Decisions already made:
 - Decoder: a **small Transformer decoder trained from scratch** that cross-attends to the encoder states
 - Training: **plain PyTorch + 🤗 accelerate**. Compute is still TBD, and accelerate covers single-GPU, multi-GPU and mixed precision without code changes.
 - Data: **config-driven HF dataset adapters**, because the datasets haven't been picked yet
-- Eval: val loss/perplexity, Mermaid syntax-validity rate, BLEU/chrF/exact match, all broken down **per diagram type**. LLM-as-judge comes later.
+- Eval: val loss/perplexity, Mermaid syntax-validity rate, BLEU/chrF/exact match, **type accuracy**, all broken down **per diagram type**. LLM-as-judge comes later.
 - Decoder vocab: the **full Qwen vocab**, with no trimming or custom BPE
 - Input: **text only**, with no diagram-type hint
 - Best checkpoint chosen by **val loss**
@@ -103,6 +103,7 @@ requirements.txt
   - corpus BLEU and chrF (sacrebleu)
   - exact match on whitespace-normalized code
   - **syntax validity rate**
+  - **type accuracy**: the canonical type of the prediction's first keyword (same inference as preprocessing) matches the reference type. This separates choosing the wrong diagram type from writing bad code for the right type. Also reported as a reference-type × predicted-type confusion table.
 - Syntax validity: `tools/mermaid_validator/validate.mjs` reads JSONL from stdin, calls `mermaid.parse()` on each item (with jsdom/DOMPurify shims if needed), and writes `{id, valid, error}` to stdout. The Python wrapper calls it once per batch, which is far faster than spawning `mmdc` per sample. Requires Node ≥18 and `npm install` in that folder.
 - Output: `metrics.json` plus a printed per-type table.
 
@@ -137,7 +138,7 @@ PR 1 gets the same gate. This master plan is only the overall roadmap; each PR's
 | 1 | `baseline/01-scaffolding` | `requirements.txt`, package skeleton, `config.py` + `configs/baseline.yaml`, pytest setup, **batch contract** in `deep_mermaid/types.py` (`Example` = {text, code, diagram_type, source}; `Batch` = {src_ids, src_mask, tgt_in, labels, diagram_type}) | — | `pip install -r requirements.txt` works; config loads; empty test suite passes |
 | 2 | `baseline/02-data` | registry, preprocess (fences, type inference, type filter, length drop, dedupe/leak check), stratified split, dataset + collate, `inspect_data.py` | 1 | unit tests pass; `inspect_data.py` prints stats for the chosen dataset |
 | 3 | `baseline/03-model` | frozen encoder + instruct prefix, bridge, decoder, seq2seq loss, `generate()` (temperature/greedy, seeded) | 1 | forward gives a finite loss; causal-mask test; encoder has 0 trainable params |
-| 4 | `baseline/04-eval-tools` | Node validator (pinned mermaid), Python wrapper, BLEU/chrF/EM, per-type aggregation | 1 | valid/invalid snippets classified correctly; metric tests on fixtures |
+| 4 | `baseline/04-eval-tools` | Node validator (pinned mermaid), Python wrapper, BLEU/chrF/EM, type accuracy + confusion table, per-type aggregation | 1 | valid/invalid snippets classified correctly; metric tests on fixtures |
 | 5 | `baseline/05-train` | `train.py` (accelerate, AdamW + warmup/cosine, eval, early stopping, best-ckpt by val loss, tensorboard) | 2, 3 | `--overfit 32` drives loss to ~0 and reproduces the targets |
 | 6 | `baseline/06-evaluate` | `evaluate.py` → `predictions.jsonl` + `metrics.json` + per-type table; README "Baseline results" section | 4, 5 | test-split metrics recorded for the trained baseline |
 

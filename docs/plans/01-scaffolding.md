@@ -142,3 +142,4 @@ Shapes are fixed: `tgt_in[:, t]` predicts `labels[:, t]`.
 
 ## Notes for later PRs
 - **Invalid references.** Some reference code is invalid Mermaid (e.g. 257 class diagrams use `Class X` instead of `class X`). PRs 4 and 6 report **reference validity per type** next to model validity, as the best achievable score.
+- **Type accuracy.** PR 2's type inference (`infer_diagram_type(code) -> str`) must be a pure, reusable function, because PR 4 applies the same function to generated code to compute type accuracy and a reference × predicted type confusion table.
