@@ -1,0 +1,105 @@
+from collections import Counter
+
+import pytest
+
+from deep_mermaid.config import Config, DatasetSpec, config_from_dict
+from deep_mermaid.data.registry import load_examples
+from deep_mermaid.data.splits import stratified_split
+
+
+def make(n_by_type: dict[str, int]):
+    return [{"id": f"{t}{i}", "text": f"{t} {i}", "code": f"{t}\n x{i}", "diagram_type": t, "source": "s"}
+            for t, n in n_by_type.items() for i in range(n)]
+
+
+def ids(split):
+    return {k: [e["id"] for e in v] for k, v in split.items()}
+
+
+def test_same_seed_same_split_different_seed_different():
+    exs = make({"flowchart": 200, "gantt": 50})
+    a = stratified_split(exs, (0.8, 0.1, 0.1), seed=0)
+    b = stratified_split(exs, (0.8, 0.1, 0.1), seed=0)
+    c = stratified_split(exs, (0.8, 0.1, 0.1), seed=1)
+    assert ids(a) == ids(b)
+    assert ids(a) != ids(c)
+
+
+def test_ratios_per_type_and_partition():
+    counts = {"flowchart": 537, "sequenceDiagram": 130, "mindmap": 13}
+    exs = make(counts)
+    out = stratified_split(exs, (0.8, 0.1, 0.1), seed=0)
+    all_ids = [e["id"] for s in out.values() for e in s]
+    assert sorted(all_ids) == sorted(e["id"] for e in exs)  # exact partition
+    for t, n in counts.items():
+        per = {s: Counter(e["diagram_type"] for e in v)[t] for s, v in out.items()}
+        assert abs(per["val"] - n * 0.1) <= 1
+        assert abs(per["test"] - n * 0.1) <= 1
+
+
+def test_small_types_reach_val_and_test():
+    out = stratified_split(make({"flowchart": 100, "kanban": 3, "pie": 2}), (0.8, 0.1, 0.1), seed=0)
+    kinds = {s: {e["diagram_type"] for e in v} for s, v in out.items()}
+    assert "kanban" in kinds["val"] and "kanban" in kinds["test"] and "kanban" in kinds["train"]
+    assert sum(e["diagram_type"] == "pie" for v in out.values() for e in v) == 2
+
+
+def test_adding_or_removing_a_type_does_not_change_other_types():
+    full = make({"flowchart": 120, "mindmap": 15, "sequenceDiagram": 60, "stateDiagram": 40})
+    without_mindmap = [e for e in full if e["diagram_type"] != "mindmap"]
+    a = stratified_split(full, (0.8, 0.1, 0.1), seed=0)
+    b = stratified_split(without_mindmap, (0.8, 0.1, 0.1), seed=0)
+    for t in ("flowchart", "sequenceDiagram", "stateDiagram"):
+        for s in ("train", "val", "test"):
+            assert [e["id"] for e in a[s] if e["diagram_type"] == t] == \
+                   [e["id"] for e in b[s] if e["diagram_type"] == t], (t, s)
+
+
+def test_bad_ratios():
+    with pytest.raises(ValueError):
+        stratified_split(make({"a": 10}), (0.8, 0.1, 0.2), seed=0)
+
+
+# --- registry-level: split depends on data.split_seed, not the training seed ---
+
+ROWS = [{"prompt": f"draw flow {i}", "output": f"graph TD\n  A{i}-->B"} for i in range(60)] + \
+       [{"prompt": f"draw seq {i}", "output": f"sequenceDiagram\n  A->>B: m{i}"} for i in range(20)] + \
+       [{"prompt": f"draw usecase {i}", "output": f"usecase\n  actor U{i}"} for i in range(5)]
+
+
+def fake_rows(spec, hf_split):
+    return {"train": ROWS, "validation": ROWS[:5], "test": ROWS[5:10]}[hf_split]
+
+
+def cfg_with(**overrides):
+    base = {"data": {"datasets": [{"name": "fake/ds", "text_field": "prompt", "code_field": "output"}],
+                     "include_types": ["flowchart", "sequenceDiagram"]}}
+    return config_from_dict(base, [f"{k}={v}" for k, v in overrides.items()])
+
+
+def test_training_seed_does_not_change_split():
+    a, _ = load_examples(cfg_with(seed=1).data, fake_rows)
+    b, _ = load_examples(cfg_with(seed=999).data, fake_rows)
+    c, _ = load_examples(cfg_with(**{"data.split_seed": 5}).data, fake_rows)
+    assert ids(a) == ids(b)
+    assert ids(a) != ids(c)
+
+
+def test_registry_filters_and_counts():
+    splits, drops = load_examples(cfg_with().data, fake_rows)
+    assert sum(len(v) for v in splits.values()) == 80
+    assert drops == {"type_filter/other:usecase": 5}
+
+
+def test_existing_hf_splits_used_unchanged():
+    cfg = cfg_with(**{"data.datasets.0.splits": "{train: train, val: validation, test: test}"})
+    splits, _ = load_examples(cfg.data, fake_rows)
+    assert [e["text"] for e in splits["val"]] == [f"draw flow {i}" for i in range(5)]
+    assert [e["text"] for e in splits["test"]] == [f"draw flow {i}" for i in range(5, 10)]
+    assert len(splits["train"]) == 80
+
+
+def test_half_specified_splits_rejected():
+    cfg = cfg_with(**{"data.datasets.0.splits": "{train: train, val: validation, test: null}"})
+    with pytest.raises(ValueError, match="both val and test"):
+        load_examples(cfg.data, fake_rows)

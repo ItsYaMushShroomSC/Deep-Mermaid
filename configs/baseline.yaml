@@ -13,13 +13,15 @@ data:
       text_field: prompt
       code_field: output
       type_field: null                                # null -> infer from code
+      revision: ad67c9eda53c5d95c5968fe1b10995e23f42fa67  # pinned HF dataset commit
   split_ratios: [0.8, 0.1, 0.1]
+  split_seed: 0                                       # separate from top-level seed: test set stays fixed
   max_src_len: 128
   max_tgt_len: 512                                    # longer targets are dropped, not truncated
   include_types: [flowchart, sequenceDiagram, classDiagram, erDiagram, stateDiagram, gantt, mindmap]
   exclude_types: []
   strip_init_directives: false
-  instruct_prefix: "Instruct: Describe a Mermaid diagram to generate\nQuery: "
+  instruct_prefix: "Instruct: Describe a Mermaid diagram to generate\nQuery:"   # Qwen3-Embedding format, no space
 
 model:
   encoder_name: Qwen/Qwen3-Embedding-0.6B

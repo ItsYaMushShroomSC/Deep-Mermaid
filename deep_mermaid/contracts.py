@@ -19,6 +19,7 @@ IGNORE_INDEX = -100
 
 
 class Example(TypedDict):
+    id: str  # stable sha1(source, text, code)[:12]; see deep_mermaid.data.preprocess.example_id
     text: str
     code: str
     diagram_type: str  # canonical type, e.g. "flowchart", "sequenceDiagram", "other:usecase"

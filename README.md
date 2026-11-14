@@ -14,6 +14,12 @@ wandb login            # once; training logs to Weights & Biases by default
 pytest                 # run the test suite
 ```
 
+Inspect the dataset (drops, per-type split counts, token lengths, samples):
+
+```bash
+python scripts/inspect_data.py --config configs/baseline.yaml --samples 1
+```
+
 To train without W&B, pass `train.log_with=tensorboard` or `train.log_with=none`. You can also set `WANDB_MODE=offline` and sync the runs later.
 
 ## Config
