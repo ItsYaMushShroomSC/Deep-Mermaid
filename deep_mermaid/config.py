@@ -39,18 +39,20 @@ class DatasetSpec:
         default_factory=lambda: {"train": "train", "val": None, "test": None}
     )
     type_field: Optional[str] = None  # None -> infer diagram type from code
+    revision: Optional[str] = None  # HF dataset commit to pin; None -> latest
 
 
 @dataclass
 class DataConfig:
     datasets: list[DatasetSpec] = field(default_factory=list)
     split_ratios: tuple[float, float, float] = (0.8, 0.1, 0.1)
+    split_seed: int = 0  # independent of Config.seed so the test set never moves
     max_src_len: int = 128
     max_tgt_len: int = 512
     include_types: Optional[list[str]] = None  # None -> keep all types
     exclude_types: list[str] = field(default_factory=list)
     strip_init_directives: bool = False
-    instruct_prefix: str = "Instruct: Describe a Mermaid diagram to generate\nQuery: "
+    instruct_prefix: str = "Instruct: Describe a Mermaid diagram to generate\nQuery:"
 
 
 @dataclass

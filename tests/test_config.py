@@ -30,7 +30,9 @@ def test_baseline_yaml_loads():
         "flowchart", "sequenceDiagram", "classDiagram", "erDiagram",
         "stateDiagram", "gantt", "mindmap",
     ]
-    assert cfg.data.instruct_prefix.endswith("\nQuery: ")
+    assert cfg.data.instruct_prefix.endswith("\nQuery:")
+    assert cfg.data.split_seed == 0
+    assert ds.revision == "ad67c9eda53c5d95c5968fe1b10995e23f42fa67"
     assert cfg.train.lr == pytest.approx(3e-4) and isinstance(cfg.train.lr, float)
     assert cfg.train.betas == (0.9, 0.98)
     assert cfg.train.log_with == "wandb"

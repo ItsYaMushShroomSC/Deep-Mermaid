@@ -57,6 +57,6 @@ def test_invalid_batches_raise(mutate, msg):
 
 
 def test_example_shape():
-    ex: Example = {"text": "a", "code": "graph TD\n A-->B", "diagram_type": "flowchart",
+    ex: Example = {"id": "0123456789ab", "text": "a", "code": "graph TD\n A-->B", "diagram_type": "flowchart",
                    "source": "Celiadraw/text-to-mermaid"}
     assert set(ex) == set(Example.__annotations__)
