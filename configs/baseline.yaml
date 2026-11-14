@@ -1,0 +1,71 @@
+# Baseline: frozen Qwen3-Embedding encoder + small Transformer decoder.
+# Override any value from the CLI, e.g.  train.lr=1e-4  model.n_layers=4
+# Roadmap: docs/plans/00-roadmap.md
+
+seed: 42
+output_dir: outputs/baseline
+
+data:
+  datasets:
+    - name: Celiadraw/text-to-mermaid
+      config: null
+      splits: {train: train, val: null, test: null}   # null -> seeded stratified split from train
+      text_field: prompt
+      code_field: output
+      type_field: null                                # null -> infer from code
+  split_ratios: [0.8, 0.1, 0.1]
+  max_src_len: 128
+  max_tgt_len: 512                                    # longer targets are dropped, not truncated
+  include_types: [flowchart, sequenceDiagram, classDiagram, erDiagram, stateDiagram, gantt, mindmap]
+  exclude_types: []
+  strip_init_directives: false
+  instruct_prefix: "Instruct: Describe a Mermaid diagram to generate\nQuery: "
+
+model:
+  encoder_name: Qwen/Qwen3-Embedding-0.6B
+  freeze_encoder: true
+  d_model: 512
+  n_layers: 6
+  n_heads: 8
+  d_ff: 2048
+  dropout: 0.1
+  max_tgt_positions: 512
+  tie_embeddings: true
+
+train:
+  batch_size: 16
+  grad_accum: 1
+  lr: 3.0e-4
+  weight_decay: 0.01
+  betas: [0.9, 0.98]
+  warmup_steps: 1000
+  max_steps: 20000
+  grad_clip: 1.0
+  label_smoothing: 0.1
+  mixed_precision: bf16          # no | fp16 | bf16
+  eval_every: 500
+  gen_eval_every: 2000
+  gen_eval_samples: 200
+  early_stopping_patience: 5     # in evals (eval_every steps each)
+  gradient_checkpointing: false
+  log_with: wandb                # wandb | tensorboard | none
+
+wandb:
+  project: deep-mermaid
+  entity: null                   # null -> your default entity; set to a team to share runs
+  run_name: null
+  tags: [baseline]
+  log_model: true                # upload checkpoints as W&B artifacts in the same run
+  log_model_aliases: [best, latest]
+
+generation:
+  temperature: 1.0               # 0 -> greedy
+  top_p: null
+  max_new_tokens: 512
+  n_samples: 1
+  seed: 0
+
+eval:
+  split: test
+  validator_dir: tools/mermaid_validator
+  report_reference_validity: true

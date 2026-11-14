@@ -36,8 +36,9 @@ ENV/
 */.ipynb_checkpoints/*
 
 # ---------- Data ----------
-data/
-datasets/
+# Anchored to the repo root so the deep_mermaid/data/ package is not ignored.
+/data/
+/datasets/
 *.csv
 *.tsv
 *.parquet
