@@ -14,7 +14,7 @@ Decisions already made:
 - Best checkpoint chosen by **val loss**
 - **Weights & Biases by default**: metrics go to a W&B run, and trained model checkpoints are uploaded as W&B model artifacts **under that same run**
 - Environment: **pip + requirements.txt**
-- Encoder input uses Qwen3-Embedding's instruct format: `"Instruct: Describe a Mermaid diagram to generate\nQuery: <text>"`
+- Encoder input uses Qwen3-Embedding's instruct format: `"Instruct: Describe a Mermaid diagram to generate\nQuery:<text>"` (no space after `Query:`, matching the documented format)
 - Encoder states are computed **on the fly** for each batch, with no disk caching
 - Reported numbers use **temperature sampling, T=1.0** (configurable; greedy available as `temperature=0`)
 - Data: **`Celiadraw/text-to-mermaid`** (9,748 rows, `prompt`→`output`, train-only). It gets a seeded 80/10/10 split stratified by type. `include_types` = flowchart, sequenceDiagram, classDiagram, erDiagram, stateDiagram, gantt, mindmap. Token limits are 128 source / 512 target (see 01-scaffolding.md for the dataset profile).
