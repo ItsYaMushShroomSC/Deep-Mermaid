@@ -16,6 +16,9 @@ def stratified_split(
     Deterministic for a given seed and input order. Any type with >= 3
     examples gets at least one example in each of val and test.
     Pass ``data.split_seed`` here, not the training seed.
+
+    Each type is shuffled with its own RNG seeded from (seed, type), so adding
+    or removing a type (e.g. via include_types) never changes another type's split.
     """
     if len(ratios) != 3 or any(r < 0 for r in ratios) or abs(sum(ratios) - 1.0) > 1e-6:
         raise ValueError(f"split ratios must be 3 non-negative numbers summing to 1, got {ratios}")
@@ -23,11 +26,10 @@ def stratified_split(
     for ex in examples:
         groups[ex["diagram_type"]].append(ex)
 
-    rng = random.Random(seed)
     out: dict[str, list[Example]] = {"train": [], "val": [], "test": []}
     for dtype in sorted(groups):
         items = list(groups[dtype])
-        rng.shuffle(items)
+        random.Random(f"{seed}:{dtype}").shuffle(items)
         n = len(items)
         n_val = round(n * ratios[1])
         n_test = round(n * ratios[2])

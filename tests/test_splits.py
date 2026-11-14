@@ -44,6 +44,17 @@ def test_small_types_reach_val_and_test():
     assert sum(e["diagram_type"] == "pie" for v in out.values() for e in v) == 2
 
 
+def test_adding_or_removing_a_type_does_not_change_other_types():
+    full = make({"flowchart": 120, "mindmap": 15, "sequenceDiagram": 60, "stateDiagram": 40})
+    without_mindmap = [e for e in full if e["diagram_type"] != "mindmap"]
+    a = stratified_split(full, (0.8, 0.1, 0.1), seed=0)
+    b = stratified_split(without_mindmap, (0.8, 0.1, 0.1), seed=0)
+    for t in ("flowchart", "sequenceDiagram", "stateDiagram"):
+        for s in ("train", "val", "test"):
+            assert [e["id"] for e in a[s] if e["diagram_type"] == t] == \
+                   [e["id"] for e in b[s] if e["diagram_type"] == t], (t, s)
+
+
 def test_bad_ratios():
     with pytest.raises(ValueError):
         stratified_split(make({"a": 10}), (0.8, 0.1, 0.2), seed=0)

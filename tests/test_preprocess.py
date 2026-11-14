@@ -1,3 +1,5 @@
+import pytest
+
 from deep_mermaid.config import DatasetSpec
 from deep_mermaid.data.preprocess import (
     build_examples,
@@ -53,6 +55,15 @@ def test_build_examples_types_ids_and_drops():
     assert drops == {"build/empty_text": 1, "build/empty_code": 1}
     assert exs[0]["id"] == example_id("test/ds", "Seq please", "sequenceDiagram;\n  A->>B: hi")
     assert len(exs[0]["id"]) == 12
+
+
+def test_misnamed_column_raises():
+    bad = DatasetSpec(name="test/ds", text_field="promt", code_field="output")
+    with pytest.raises(KeyError, match="text_field 'promt' not found"):
+        build_examples([{"prompt": "x", "output": "graph TD"}], bad)
+    bad_type = DatasetSpec(name="test/ds", text_field="prompt", code_field="output", type_field="kind")
+    with pytest.raises(KeyError, match="type_field 'kind'"):
+        build_examples([{"prompt": "x", "output": "graph TD"}], bad_type)
 
 
 def test_type_field_overrides_inference():

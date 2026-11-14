@@ -11,6 +11,8 @@ def test_every_keyword(keyword, expected):
 @pytest.mark.parametrize("code, expected", [
     ("graph TD\n  A-->B", "flowchart"),
     ("graph TD;\n  A-->B;", "flowchart"),
+    ("sequenceDiagram;participant A", "sequenceDiagram"),                   # one-liner with ';'
+    ("graph TD;A-->B;B-->C", "flowchart"),
     ("flowchart LR\n  A-->B", "flowchart"),
     ("sequenceDiagram;\n  A->>B: hi", "sequenceDiagram"),
     ("classDiagram;\n  class A", "classDiagram"),

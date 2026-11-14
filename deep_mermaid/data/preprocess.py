@@ -66,7 +66,16 @@ def build_examples(
 ) -> list[Example]:
     out: list[Example] = []
     reasons: Counter = Counter()
+    checked = False
     for row in rows:
+        if not checked:  # fail fast on a misnamed column instead of dropping every row
+            fields = [("text_field", spec.text_field), ("code_field", spec.code_field)]
+            if spec.type_field:
+                fields.append(("type_field", spec.type_field))
+            for name, col in fields:
+                if col not in row:
+                    raise KeyError(f"{spec.name}: {name} {col!r} not found; columns are {sorted(row)}")
+            checked = True
         text = normalize_text(row.get(spec.text_field) or "")
         code = normalize_code(row.get(spec.code_field) or "", strip_init_directives)
         if not text:

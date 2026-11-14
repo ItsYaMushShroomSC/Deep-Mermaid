@@ -6,6 +6,8 @@ code to compute type accuracy (PR 4), so both sides are labelled identically.
 
 from __future__ import annotations
 
+import re
+
 # keyword (as written in Mermaid, without trailing ';') -> canonical name
 CANONICAL_TYPES: dict[str, str] = {
     "graph": "flowchart",
@@ -68,8 +70,8 @@ def first_keyword(code: str) -> str:
             continue
         if line.startswith("%%"):
             continue
-        token = line.split(None, 1)[0]
-        return token.rstrip(";")
+        # Keyword ends at whitespace or ';' (e.g. "sequenceDiagram;participant A").
+        return re.split(r"[\s;]", line, maxsplit=1)[0]
     return ""
 
 
