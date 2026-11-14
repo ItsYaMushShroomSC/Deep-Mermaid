@@ -48,3 +48,33 @@ def qwen_tokenizer():
         return load_tokenizer(ModelConfig())
     except Exception as e:  # offline, HF down, etc.
         pytest.skip(f"Qwen tokenizer unavailable: {type(e).__name__}: {e}")
+
+
+# --- tiny model (no download) ----------------------------------------------
+
+TINY_VOCAB = 64
+
+
+def make_tiny_model(seed: int = 0, dropout: float = 0.1, max_tgt_positions: int = 32,
+                    label_smoothing: float = 0.0):
+    """Tiny random Qwen3 encoder + tiny decoder; runs on CPU in milliseconds."""
+    import torch
+    from transformers import AutoModel, Qwen3Config
+
+    from deep_mermaid.data.dataset import SpecialTokens
+    from deep_mermaid.modeling import FrozenQwenEncoder, MermaidSeq2Seq
+
+    torch.manual_seed(seed)
+    enc_cfg = Qwen3Config(vocab_size=TINY_VOCAB, hidden_size=32, intermediate_size=64,
+                          num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+                          head_dim=8, max_position_embeddings=128)
+    encoder = FrozenQwenEncoder(AutoModel.from_config(enc_cfg))
+    mcfg = ModelConfig(d_model=32, n_layers=2, n_heads=4, d_ff=64, dropout=dropout,
+                       max_tgt_positions=max_tgt_positions)
+    return MermaidSeq2Seq(encoder, mcfg, TINY_VOCAB, SpecialTokens(pad_id=0, bos_id=1, eos_id=2),
+                          label_smoothing=label_smoothing)
+
+
+@pytest.fixture
+def tiny_model():
+    return make_tiny_model()
