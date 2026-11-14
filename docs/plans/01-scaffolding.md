@@ -62,10 +62,39 @@ Nested dataclasses: `Config(data, model, train, generation, eval, seed, output_d
 | Section | Key fields (defaults) |
 |---|---|
 | `DatasetSpec` | `name`, `config=None`, `splits={train,val,test}` (values may be `None` → auto split), `text_field`, `code_field`, `type_field=None` |
-| `DataConfig` | `datasets: list[DatasetSpec]`, `split_ratios=(0.8,0.1,0.1)`, `max_src_len=512`, `max_tgt_len=1024`, `include_types=None`, `exclude_types=[]`, `strip_init_directives=False`, `instruct_prefix="Instruct: Describe a Mermaid diagram to generate\nQuery: "` |
-| `ModelConfig` | `encoder_name="Qwen/Qwen3-Embedding-0.6B"`, `freeze_encoder=True`, `d_model=512`, `n_layers=6`, `n_heads=8`, `d_ff=2048`, `dropout=0.1`, `max_tgt_positions=1024`, `tie_embeddings=True` |
+| `DataConfig` | `datasets: list[DatasetSpec]`, `split_ratios=(0.8,0.1,0.1)`, `max_src_len=128`, `max_tgt_len=512`, `include_types=None`, `exclude_types=[]`, `strip_init_directives=False`, `instruct_prefix="Instruct: Describe a Mermaid diagram to generate\nQuery: "` |
+| `ModelConfig` | `encoder_name="Qwen/Qwen3-Embedding-0.6B"`, `freeze_encoder=True`, `d_model=512`, `n_layers=6`, `n_heads=8`, `d_ff=2048`, `dropout=0.1`, `max_tgt_positions=512`, `tie_embeddings=True` |
 | `TrainConfig` | `batch_size=16`, `grad_accum=1`, `lr=3e-4`, `weight_decay=0.01`, `betas=(0.9,0.98)`, `warmup_steps=1000`, `max_steps=20000`, `grad_clip=1.0`, `label_smoothing=0.1`, `mixed_precision="bf16"`, `eval_every=500`, `gen_eval_every=2000`, `gen_eval_samples=200`, `early_stopping_patience=5`, `gradient_checkpointing=False`, `log_with="tensorboard"` |
-| `GenerationConfig` | `temperature=1.0` (0 → greedy), `top_p=None`, `max_new_tokens=1024`, `n_samples=1`, `seed=0` |
+| `GenerationConfig` | `temperature=1.0` (0 → greedy), `top_p=None`, `max_new_tokens=512`, `n_samples=1`, `seed=0` |
+
+### Dataset: `Celiadraw/text-to-mermaid`
+Profiled on 2026-11-14:
+- **Size and splits:** 9,748 rows, `train` split only, columns `prompt` / `output`
+- **Duplicates:** none
+- **Length:** prompts ≤ 356 chars, outputs ≤ ~1.4k chars, hence the 128/512 token limits (PR 2 confirms them with the real tokenizer)
+- **Type mix:** `graph` ≈ 55%, then sequence, class, ER, state, gantt and mindmap. About 300 rows use types that don't exist in Mermaid (`usecase`, `componentDiagram`, …), and those are excluded by default.
+
+`configs/baseline.yaml`:
+```yaml
+data:
+  datasets:
+    - name: Celiadraw/text-to-mermaid
+      config: null
+      splits: {train: train, val: null, test: null}   # null → seeded stratified 80/10/10 from train
+      text_field: prompt
+      code_field: output
+      type_field: null                                # inferred from code (PR 2)
+  include_types: [flowchart, sequenceDiagram, classDiagram, erDiagram, stateDiagram, gantt, mindmap]
+  exclude_types: []
+```
+
+**Canonical type names**, which `include_types` uses and PR 2's inference produces:
+- skip leading `%%` comment lines
+- strip trailing `;`
+- `graph`/`flowchart` → `flowchart`
+- `stateDiagram`/`stateDiagram-v2` → `stateDiagram`
+- other real types keep their keyword
+- anything unrecognized becomes `other:<keyword>`, so `inspect_data.py` still reports it
 
 The API:
 - `load_config(path: str, overrides: list[str] = []) -> Config`, with overrides like `train.lr=1e-4` or `model.n_layers=4`
@@ -111,5 +140,5 @@ Shapes are fixed: `tgt_in[:, t]` predicts `labels[:, t]`.
 - [ ] The `Batch` contract is sufficient for model, train and eval, with nothing missing
 - [ ] Nothing ignored by `.gitignore` hides package code (we use `modeling/`, not `models/`)
 
-## Open question for reviewer
-- The dataset placeholder in `baseline.yaml` needs the HF dataset ID. If you give me the ID before implementation, I'll read its columns and splits and fill in the entry.
+## Notes for later PRs
+- **Invalid references.** Some reference code is invalid Mermaid (e.g. 257 class diagrams use `Class X` instead of `class X`). PRs 4 and 6 report **reference validity per type** next to model validity, as the best achievable score.

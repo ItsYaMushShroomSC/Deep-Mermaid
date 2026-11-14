@@ -16,7 +16,8 @@ Decisions already made:
 - Encoder input uses Qwen3-Embedding's instruct format: `"Instruct: Describe a Mermaid diagram to generate\nQuery: <text>"`
 - Encoder states are computed **on the fly** for each batch, with no disk caching
 - Reported numbers use **temperature sampling, T=1.0** (configurable; greedy available as `temperature=0`)
-- Data: **one HF dataset (~9.7k rows)** to start, split 80/10/10 (seeded, stratified by diagram type) if it has no splits of its own
+- Data: **`Celiadraw/text-to-mermaid`** (9,748 rows, `prompt`→`output`, train-only). It gets a seeded 80/10/10 split stratified by type. `include_types` = flowchart, sequenceDiagram, classDiagram, erDiagram, stateDiagram, gantt, mindmap. Token limits are 128 source / 512 target (see 01-scaffolding.md for the dataset profile).
+- Eval also reports **reference-code validity per type** as the best achievable score, because some references are invalid Mermaid.
 
 ## Repo layout
 ```
