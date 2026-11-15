@@ -14,6 +14,22 @@ wandb login            # once; training logs to Weights & Biases by default
 pytest                 # run the test suite
 ```
 
+### Evaluation tools
+The Mermaid syntax validator needs Node ≥ 22.12:
+
+```bash
+(cd tools/mermaid_validator && npm ci)    # exact pinned mermaid + jsdom
+python scripts/inspect_data.py --samples 0 --validate   # reference validity per split and type
+```
+
+The LLM judge (Claude Haiku 5.5 by default; see `eval.judge` in the config) needs Anthropic credentials: set `ANTHROPIC_API_KEY`, or run `ant auth login`. A dry run on 10 references costs about 1¢:
+
+```bash
+python scripts/judge.py --refs-as-preds --split val --limit 10 --mode sync
+```
+
+Full runs default to the Message Batches API (half price, usually done within an hour) and cache every judgment in `outputs/judge_cache/`, so re-runs only pay for what changed. `pytest -m paid` runs the one live judge test (< 1¢).
+
 Inspect the dataset (drops, per-type split counts, token lengths, samples):
 
 ```bash
@@ -41,8 +57,9 @@ deep_mermaid/
   utils.py          seeding and small helpers
   data/             dataset loading, preprocessing, collate     (PR 2)
   modeling/         encoder, decoder, seq2seq                   (PR 3)
-  eval/             metrics, Mermaid syntax validation          (PR 4)
-scripts/            train / evaluate / inspect entry points     (PRs 2, 5, 6)
+  eval/             metrics, Mermaid syntax validation, LLM judge (PR 4)
+scripts/            train / evaluate / inspect / judge entry points (PRs 2, 4, 5, 6)
+tools/              mermaid_validator (Node, pinned mermaid)    (PR 4)
 tests/              pytest suite
 docs/plans/         roadmap and per-PR plans
 ```

@@ -97,7 +97,7 @@ Prototyped on 2026-11-14 with `mermaid@12.3.0` (latest) and `jsdom@29.1.1` on No
 11. **Structured outputs for reliable JSON.** Requests set `output_config.format` to a JSON schema generated from a Pydantic model (`JudgeScores`). The model's text is parsed with `JudgeScores.model_validate_json`. Responses that fail to parse are recorded as `error` and excluded from averages, never scored as 0. The error count is reported.
 12. **Two run modes, set by `eval.judge.mode`.**
     - **`batch` (default for full runs):**
-      - submits all requests with `client.messages.batches.create`, one `custom_id` per record (the example `id`)
+      - submits all requests with `client.messages.batches.create`, one `custom_id` per request (the cache key: a hash of prompt version, example id and prediction, so repeated samples of the same id stay distinct; identical ones are sent once)
       - polls every 60 s until the batch ends, then matches results by `custom_id`, never by position
       - costs 50% less
       - the batch id is written next to the cache, so an interrupted script resumes and fetches the results without paying again
@@ -140,7 +140,7 @@ eval:
     mode: batch             # batch | sync
     max_tokens: 16000
     max_concurrency: 4      # sync mode only
-    limit: null             # judge only the first N records (dry runs)
+    limit: null             # judge only N records, spread across types (dry runs)
     max_cost_usd: 2.0       # projected cost above this needs --yes
     confirm_above: 50       # records; smaller runs never ask
     cache_dir: outputs/judge_cache
@@ -167,7 +167,7 @@ tests/test_mermaid_validity.py
 tests/test_judge.py
 tests/test_agreement.py
 tests/test_config.py                        (+ eval.judge)
-pytest.ini                                  (+ "node" marker)
+pytest.ini                                  (+ "node" and "paid" markers; "paid" deselected by default)
 .gitignore                                  (+ node_modules/)
 README.md                                   (+ Node >= 22.12, `npm ci`, Anthropic credentials)
 ```
@@ -283,7 +283,7 @@ It prints the projected cost, runs the judge, then prints a per-type table and t
 - **Degenerate predictions:** an empty prediction never reaches the client
 - **Cache:** a second run makes 0 calls; changing `PROMPT_VERSION` or the prediction text triggers a new call
 - **`summarize`:** per-type means on a fixture, plus the `valid_only` view
-- **One opt-in live test** (`@pytest.mark.network`, needs Anthropic credentials, costs under 1¢): judges one reference-as-prediction record and checks `overall ≥ 4`
+- **One opt-in live test** (`@pytest.mark.paid`, deselected by default, needs Anthropic credentials, costs under 1¢): judges one reference-as-prediction record and checks `overall ≥ 4`
 
 **`tests/test_agreement.py`:** Spearman and within-1 rate on fixtures.
 
