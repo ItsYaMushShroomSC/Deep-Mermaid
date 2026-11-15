@@ -80,11 +80,12 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
      - **Why not `accelerator.save_state()`:** it would also write the frozen 0.6B encoder (about 1.2 GB) every 500 steps, for no benefit.
      - **Crash safety:** it's written to `last.tmp/` and then renamed, so a crash mid-write can't corrupt the previous `last/`.
    - **`--resume <run dir>`** restores `last/` and continues logging to the **same W&B run** (`resume="allow"` with the stored id). Data order after resuming comes from the restored RNG, but a resumed run isn't bit-identical to an uninterrupted one, since it starts a new shuffle at the resume point. That's fine for a crash-recovery feature.
-8. **Proposed: upload to W&B once, at the end of training**, rather than on every new best as the roadmap said.
-   - **Why:** each upload is about 415 MB, the weights change completely each time so W&B can't deduplicate them, and a run may improve 10+ times.
-   - **What gets uploaded:** the artifact `model-<run_id>` with aliases `best` and `step-<N>`, uploaded from a `finally:` block so it also happens after Ctrl-C or a crash inside the loop.
-   - **If the process is killed outright:** the checkpoint is still in `best/` on disk, and `scripts/train.py --upload-only <run dir>` uploads it later.
-   - Optimizer state is never uploaded.
+8. **Upload the best model to W&B during training, rate-limited, keeping only the final one.** A model should survive even if the GPU machine is temporary (a spot instance, Colab, cluster scratch storage) and the run dies before it ends.
+   - **When:** at an eval with a new best val loss, *if* at least `wandb.upload_every` (2,000) steps have passed since the last upload. The best checkpoint can improve every 500 steps early on, so this limits it to one upload per generation check. A final upload always runs at the end, from a `finally:` block, so it also happens after Ctrl-C or an exception, if `best/` changed since the last upload.
+   - **What:** the artifact `model-<run_id>` (type `model`) holds the `best/` folder (`model.safetensors`, `config.yaml`, `meta.json`). It gets aliases `best` and `step-<N>`, and W&B moves `best` to each new version. Optimizer state is never uploaded.
+   - **Cost:** about 415 MB per upload, done in W&B's background thread, so training isn't blocked. A 10k-step run uploads at most about 5 times plus the final one.
+   - **Storage cleanup:** at the end of a run, after waiting for the uploads, older versions of the artifact that no longer carry `best` are deleted through the W&B API. Each finished run then stores **one** model (about 415 MB) instead of every improvement. A run that dies early keeps whatever it uploaded, which is the point.
+   - **Worst case:** a sudden kill loses at most the last ~2,000 steps of improvement on W&B. The full `best/` is still on local disk if the machine survives, and `scripts/train.py --upload-only <run dir>` uploads it later.
 9. **Logging.**
    - **Setup:** accelerate trackers (`log_with`: wandb | tensorboard | none). The resolved config is the run config, and `wandb.entity`, `run_name` and `tags` come from the config.
    - **Logged by step:**
@@ -117,8 +118,10 @@ train:
   cache_encoder: true       # new: encode train/val sources once, train from the cache (decision 12)
   encoder_cache_dir: outputs/encoder_cache   # new
 wandb:
-  log_model: true           # now means "upload best/ at the end of the run" (decision 8)
+  log_model: true           # upload best/ during training + at the end (decision 8)
   log_model_aliases: [best] # step-<N> is added automatically
+  upload_every: 2000        # new: min steps between uploads of an improved best/
+  keep_old_versions: false  # new: false -> delete superseded model versions at the end of the run
 ```
 Everything else in `train:` already exists and is used as-is. `gen_eval_samples` and the `generation:` section are unchanged.
 
@@ -134,7 +137,7 @@ deep_mermaid/contracts.py             (Batch.memory: optional (B, S, H) encoder 
 deep_mermaid/data/collate.py          (pads "memory" when items have it)
 deep_mermaid/modeling/seq2seq.py      (forward() uses batch.memory when present)
 scripts/train.py                      CLI: --config, overrides, --overfit N, --resume DIR, --upload-only DIR
-deep_mermaid/config.py, configs/baseline.yaml   (max_steps, log_every, log_model_aliases)
+deep_mermaid/config.py, configs/baseline.yaml   (max_steps, log_every, cache_encoder, log_model_aliases, upload_every, keep_old_versions)
 tests/test_training.py
 README.md                             (+ Training section)
 ```
@@ -154,6 +157,7 @@ def gen_eval(model, dataset, idx, tokenizer, gen_cfg, *, temperature=None, valid
 def save_best(model, cfg, path, meta: dict) -> None      # model.safetensors + config.yaml + meta.json
 def load_best(path, tokenizer=None, device=None) -> tuple[MermaidSeq2Seq, Config, dict]   # used by PR 6
 def upload_artifact(run, path, aliases: list[str]) -> None
+def prune_artifact_versions(run, name: str, keep_alias: str = "best") -> int   # deletes superseded versions, returns count
 
 # encoder_cache.py
 def cache_key(cfg, examples_src_ids) -> str                              # hash -> file name
@@ -189,7 +193,10 @@ They use the tiny model and fake tokenizer from `conftest.py`, with fake rows th
   - the metrics dict has the `compute_metrics` keys
   - without a validator, `validity` is missing and nothing crashes
 - **Overfit:** the tiny model memorizes 8 examples, and greedy generation reproduces them. This is the same idea as PR 3's test, but through `train()`.
-- **Artifact upload:** a fake run object records `log_artifact` calls; the upload happens once, with `best` and `step-N` aliases, including after an exception inside the loop.
+- **Artifact upload**, with a fake run object that records `log_artifact` calls:
+  - uploads happen only on a new best and at least `upload_every` steps apart, each with `best` and `step-N` aliases
+  - a final upload runs after a normal end and after an exception inside the loop, but not if `best/` didn't change since the last upload
+  - pruning deletes exactly the versions without `best`, and does nothing when `keep_old_versions: true`
 
 ## Acceptance criteria
 - `pytest` passes.
@@ -204,7 +211,7 @@ They use the tiny model and fake tokenizer from `conftest.py`, with fake rows th
 - [ ] OK with no early stopping: every run trains for the full `max_steps`, and `best/` keeps the lowest val loss (decision 5)
 - [ ] OK with `max_steps` 20,000 → 10,000, tuned after the first run (decision 3)
 - [ ] OK with the generation check: 200 fixed val examples, T=1.0 with a fixed seed, length capped at the longest reference + 16 (decision 6)
-- [ ] OK with uploading the best model to W&B once at the end, instead of on every improvement (decision 8)
+- [ ] OK with uploading the best model during training (at most once per 2,000 steps, plus at the end), then deleting superseded versions so each run keeps one model (decision 8)
 - [ ] OK with the `--overfit 32` pass criteria (decision 10)
 - [ ] OK with `last/` holding only the trainable weights and optimizer state, not the frozen encoder, and resumed runs continuing the same W&B run (decision 7)
 - [ ] OK with caching the frozen encoder's outputs for train/val, on by default, with automatic invalidation by hash (decision 12)
