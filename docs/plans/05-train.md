@@ -1,6 +1,6 @@
 # PR 5: Training
 
-Branch: `baseline/05-train` · Depends on: PRs 1–4, the cleaned-dataset PR (merged), and **PR 5a (KV cache)** · Roadmap: [00-roadmap.md](00-roadmap.md)
+Branch: `baseline/05-train` · Depends on: PRs 1–4, the cleaned-dataset PR and PR 5a (KV cache), all merged · Roadmap: [00-roadmap.md](00-roadmap.md)
 
 ## Goal
 `scripts/train.py` trains the baseline end to end:
@@ -46,6 +46,9 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
    - `accelerator.prepare(model, optimizer, train_loader, val_loader, scheduler)`
    - gradient accumulation through `accelerator.accumulate`
    - clipping with `accelerator.clip_grad_norm_` at `grad_clip=1.0`
+   - **A "step" is one optimizer update.** With `grad_accum=k`, one step uses k batches. `max_steps`, `warmup_steps`, `eval_every`, `gen_eval_every` and `log_every` all count optimizer updates.
+   - **The LR scheduler is not passed to `prepare()`.** It's stepped by hand, once per optimizer update. accelerate's scheduler wrapper steps the schedule `num_processes` times per update (checked in accelerate 1.15), so on 2 GPUs the cosine would reach 0 at 5k of 10k steps.
+   - **Wrapped model:** `generate()` and checkpoint saving go through `accelerator.unwrap_model(model)`, because the DDP wrapper doesn't expose `generate`.
 
    The same script runs on one GPU (the target), on MPS or on CPU. `accelerate launch` should also handle multi-GPU (DDP), but that isn't tested. The generation check runs on the main process only. On the GPU, `mixed_precision: bf16` takes effect (on MPS it's silently fp32).
 2. **Optimizer and schedule.**
@@ -53,14 +56,14 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
    - **Schedule:** a `LambdaLR` with linear warmup over `warmup_steps`, then cosine decay to 0 at `max_steps`.
 3. **`max_steps` 20,000 → 10,000 (about 21 epochs), and it's the length of every run.** The cosine schedule decays the LR to 0 exactly at `max_steps`, and runs always finish, so the low-LR phase at the end always happens. 43 epochs is far more than a from-scratch decoder on 7.5k examples should need, and 21 still leaves room. `warmup_steps` stays 1,000 (about 2 epochs).
    - **How to tune it:** the first real run shows where val loss bottoms out. If that's well before 10k, the final baseline run uses a `max_steps` near that point, so the decay ends where the model is best. If val loss is still falling at 10k, raise it. Either way it's a config value, and later experiments reuse whatever the baseline used.
-4. **Val loss is token-weighted.** Every val batch adds `loss × n_target_tokens` to a running sum, and the result is the sum divided by all target tokens. This matches the training loss definition, and isn't skewed by short diagrams in small batches. **Perplexity** = `exp(val_loss)`.
+4. **Val loss is token-weighted.** Every val batch adds `loss × n_target_tokens` to a running sum, and the result is the sum divided by all target tokens. This matches the training loss definition, and isn't skewed by short diagrams in small batches. **Perplexity** = `exp(val_loss)`. Both sums are added up across processes (`accelerator.reduce`), so the number is the same on 1 or N GPUs.
 5. **Best checkpoint, no early stopping.**
    - Every `eval_every` (500) steps, plus once at the end: compute val loss. If it's a new best, save `best/`.
    - Overfitting late in a run doesn't hurt the result, because `best/` keeps the lowest-val-loss weights wherever they occurred. Early stopping would only have saved compute, and on a GPU that matters little. Running to the end also shows the full val-loss curve, which is what decision 3's tuning needs.
    - `train.early_stopping_patience` is **removed** from the config. Unknown keys raise an error, so an old override fails loudly instead of being silently ignored.
 6. **Generation check** (every `gen_eval_every` = 2,000 steps, on the main process):
    - **Subset:** a **fixed** subset of `gen_eval_samples` (200) val examples, picked once at startup, proportional to type with at least 5 per type. The same examples every time, so the curves are comparable.
-   - **Decoding:** uses `cfg.generation` (T=1.0, seeded generator, re-seeded at every check), so sampling noise doesn't change between checks.
+   - **Decoding:** uses `cfg.generation` (T=1.0, seeded generator, re-seeded at every check), so sampling noise doesn't change between checks. Batches are 32 prompts, always in the same order.
    - **Length cap:** `max_new_tokens` = longest reference in the subset + 16 (about 320 instead of 512). With PR 5a's KV cache, the check is quick on the GPU. The cap is a cheap safety net against an early model that never emits EOS.
    - **Encoder:** the check calls `generate()`, which runs the real encoder on its 200 prompts (cheap), rather than the cache. So it exercises exactly the path PR 6 uses.
    - **Scoring:** predictions are decoded (`skip_special_tokens`) and passed through `normalize_code`, like the references. Then `validate_mermaid` and `compute_metrics` (PR 4) produce validity, type accuracy, BLEU, chrF and EM, overall and per type.
@@ -72,7 +75,11 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
      - `config.yaml` (the resolved config)
      - `meta.json` (step, val loss, encoder and tokenizer names, W&B run id)
      - This is everything PR 6 needs to rebuild the model.
-   - **`last/`:** `accelerator.save_state()`, holding the model, optimizer, scheduler, RNG states and step. It's overwritten at each eval. `--resume <run dir>` continues from it.
+   - **`last/`**, for resuming, overwritten at each eval:
+     - **Contents:** `trainable_state_dict()` plus the optimizer, scheduler, step, best val loss, RNG states and the W&B run id. That's about 1.25 GB (415 MB of weights plus 830 MB of Adam state).
+     - **Why not `accelerator.save_state()`:** it would also write the frozen 0.6B encoder (about 1.2 GB) every 500 steps, for no benefit.
+     - **Crash safety:** it's written to `last.tmp/` and then renamed, so a crash mid-write can't corrupt the previous `last/`.
+   - **`--resume <run dir>`** restores `last/` and continues logging to the **same W&B run** (`resume="allow"` with the stored id). Data order after resuming comes from the restored RNG, but a resumed run isn't bit-identical to an uninterrupted one, since it starts a new shuffle at the resume point. That's fine for a crash-recovery feature.
 8. **Proposed: upload to W&B once, at the end of training**, rather than on every new best as the roadmap said.
    - **Why:** each upload is about 415 MB, the weights change completely each time so W&B can't deduplicate them, and a run may improve 10+ times.
    - **What gets uploaded:** the artifact `model-<run_id>` with aliases `best` and `step-<N>`, uploaded from a `finally:` block so it also happens after Ctrl-C or a crash inside the loop.
@@ -91,9 +98,11 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
 12. **Encoder-output cache** (`train.cache_encoder: true`). This reverses the roadmap's original "compute on the fly" decision.
     - **What's cached:** at startup, the frozen encoder runs once over every **train and val** source (about 8.4k examples). Each example's hidden states are stored **unpadded**, as (S_i × 1024), in the encoder's own output dtype: bf16 on the GPU, so they're stored losslessly, and fp32 on CPU/MPS.
     - **Size:** about 0.85 GB in bf16, in CPU RAM. It's also saved to `train.encoder_cache_dir` so later runs skip the computation, which takes about 1–2 minutes on the GPU.
+    - **How it's built:** from the **datasets' own tokenized `src_ids`**, the exact ids training would feed the encoder, including Qwen's trailing token. Nothing is re-tokenized. Sources are encoded in batches and each row is cut to its true length. That's exact because Qwen's attention is causal, so a real token's state never depends on the right padding after it.
     - **How it's used:**
       - The dataset returns each example's cached states. The `Collator` pads them into `Batch.memory` (B × S × 1024), with the same `src_mask`.
-      - `forward()` does `bridge(batch.memory)` instead of `bridge(encoder(src_ids))`. The bridge and decoder are trained exactly as before.
+      - `forward()` does `bridge(batch.memory.float())` instead of `bridge(encoder(src_ids))`, matching the encoder's fp32 output. The bridge and decoder are trained exactly as before.
+      - `train()` takes **datasets**, not dataloaders, so it can wrap them with the cache before building the loaders.
     - **Invalidation:** the cache file name is a hash of the encoder name, the dtype, the tokenizer, `instruct_prefix`, `max_src_len` and all source token ids. Any change to the data, the prompt format or the encoder produces a new file automatically, so a stale cache can't be used by mistake.
     - **Not cached:** the test split, because PR 6 encodes on the fly, and the generation check (decision 6).
     - **Turning it off:** `train.cache_encoder: false` restores on-the-fly encoding. That's also the reference in the tests.
@@ -156,13 +165,14 @@ class CachedDataset(Dataset):                                            # wraps
 class TrainResult:
     best_dir: Path; best_val_loss: float; best_step: int; last_step: int; run_id: str | None
 
-def train(cfg, model, tokenizer, loaders, *, run_dir, resume=False, overfit=False) -> TrainResult
+def train(cfg, model, tokenizer, datasets, *, run_dir, resume=False, overfit=False) -> TrainResult
+    # datasets: {"train", "val"} MermaidDatasets; train() adds the encoder cache and builds the loaders
 ```
-`train()` takes the model and dataloaders as arguments, so the tests can pass in the tiny model and fake data. `scripts/train.py` builds the real ones.
+`train()` takes the model and datasets as arguments, so the tests can pass in the tiny model and fake data. `scripts/train.py` builds the real ones.
 
 ## Tests (`tests/test_training.py`, CPU, a few seconds)
 They use the tiny model and fake tokenizer from `conftest.py`, with fake rows through `build_datasets(row_loader=...)` and `log_with=none`.
-- **Schedule:** 0 at step 0, 1 at the end of warmup, 0.5 halfway through the decay, 0 at `max_steps`.
+- **Schedule:** 0 at step 0, 1 at the end of warmup, 0.5 halfway through the decay, 0 at `max_steps`. With `grad_accum=2`, the LR after N optimizer updates matches `warmup_cosine(N)`, not 2N.
 - **Val loss:** equals a reference computed by summing token-level cross-entropy over the whole val set. Batch size doesn't change it.
 - **The loop:** a short run lowers train loss. Encoder weights stay byte-identical.
   - `best/` is written with the expected files, and `load_best()` rebuilds a model with identical logits.
@@ -171,7 +181,9 @@ They use the tiny model and fake tokenizer from `conftest.py`, with fake rows th
   - Training with `cache_encoder=true` gives the **same loss and gradients** as with `false` (fp32, tiny model, atol 1e-6).
   - The cache file is reused on a second run, and changing `instruct_prefix` or one source example produces a different key.
   - Padded `memory` in a batch matches `src_mask`.
-- **Resume:** run 20 steps, then resume to 40. The step count, scheduler LR and best val loss continue, rather than restarting.
+- **Resume:**
+  - Run 20 steps, then resume to 40. The step count, scheduler LR and best val loss continue, rather than restarting.
+  - `last/` holds no `encoder.*` keys, and the stored run id is passed back to the tracker.
 - **Generation check:**
   - the subset is stratified and deterministic
   - the metrics dict has the `compute_metrics` keys
@@ -194,5 +206,6 @@ They use the tiny model and fake tokenizer from `conftest.py`, with fake rows th
 - [ ] OK with the generation check: 200 fixed val examples, T=1.0 with a fixed seed, length capped at the longest reference + 16 (decision 6)
 - [ ] OK with uploading the best model to W&B once at the end, instead of on every improvement (decision 8)
 - [ ] OK with the `--overfit 32` pass criteria (decision 10)
+- [ ] OK with `last/` holding only the trainable weights and optimizer state, not the frozen encoder, and resumed runs continuing the same W&B run (decision 7)
 - [ ] OK with caching the frozen encoder's outputs for train/val, on by default, with automatic invalidation by hash (decision 12)
 - [ ] Team W&B entity name, if runs should be shared
