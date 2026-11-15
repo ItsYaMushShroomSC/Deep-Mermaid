@@ -108,10 +108,27 @@ class GenerationConfig:
 
 
 @dataclass
+class JudgeConfig:
+    """LLM judge settings (see docs/plans/04-eval-tools.md, decisions 8-17)."""
+
+    enabled: bool = True
+    model: str = "claude-haiku-5-5"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    mode: Literal["batch", "sync"] = "batch"
+    max_tokens: int = 16000
+    max_concurrency: int = 4  # sync mode only
+    limit: Optional[int] = None  # judge only N records, spread across types (dry runs)
+    max_cost_usd: float = 2.0  # projected cost above this needs --yes
+    confirm_above: int = 50  # runs with at most this many records never ask
+    cache_dir: str = "outputs/judge_cache"
+
+
+@dataclass
 class EvalConfig:
     split: Literal["val", "test"] = "test"
     validator_dir: str = "tools/mermaid_validator"
     report_reference_validity: bool = True
+    judge: JudgeConfig = field(default_factory=JudgeConfig)
 
 
 @dataclass

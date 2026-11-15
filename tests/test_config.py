@@ -109,3 +109,22 @@ def test_config_to_dict_round_trips(tmp_path):
     save_config(cfg, out)
     assert load_config(out) == cfg
     assert isinstance(yaml.safe_load(out.read_text())["train"]["betas"], list)
+
+
+def test_judge_config_defaults_and_overrides():
+    cfg = load_config(BASELINE)
+    j = cfg.eval.judge
+    assert (j.model, j.effort, j.mode) == ("claude-haiku-5-5", "medium", "batch")
+    assert j.max_cost_usd == 2.0 and j.limit is None
+    cfg = load_config(BASELINE, ["eval.judge.model=claude-sonnet-5-5", "eval.judge.effort=low",
+                                 "eval.judge.limit=10"])
+    assert (cfg.eval.judge.model, cfg.eval.judge.effort, cfg.eval.judge.limit) == ("claude-sonnet-5-5", "low", 10)
+
+
+def test_judge_config_rejects_bad_values():
+    with pytest.raises(ConfigError):
+        load_config(BASELINE, ["eval.judge.effort=medum"])
+    with pytest.raises(ConfigError):
+        load_config(BASELINE, ["eval.judge.mode=stream"])
+    with pytest.raises(ConfigError):
+        load_config(BASELINE, ["eval.judge.modle=claude-haiku-5-5"])

@@ -71,3 +71,14 @@ eval:
   split: test
   validator_dir: tools/mermaid_validator
   report_reference_validity: true
+  judge:                         # LLM judge; see docs/plans/04-eval-tools.md
+    enabled: true
+    model: claude-haiku-5-5      # one-line swap, e.g. claude-sonnet-5-5
+    effort: medium               # low | medium | high | xhigh | max
+    mode: batch                  # batch (50% off, async) | sync (dry runs, debugging)
+    max_tokens: 16000
+    max_concurrency: 4           # sync mode only
+    limit: null                  # judge only N records, spread across types
+    max_cost_usd: 2.0            # projected cost above this needs --yes
+    confirm_above: 50            # runs with at most this many records never ask
+    cache_dir: outputs/judge_cache

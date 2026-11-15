@@ -3,6 +3,8 @@ transformers>=4.51      # Qwen3 support
 accelerate>=0.33
 datasets>=2.20
 sacrebleu>=2.4
+anthropic==2.3.0      # LLM judge (PR 4); pinned
+pydantic>=2.0         # judge output validation
 pyyaml>=6.0
 wandb>=0.17
 tensorboard>=2.16       # fallback logger
