@@ -7,7 +7,7 @@ Build the pieces that score generated Mermaid code against the references. PR 5 
 - a **syntax validator**: does the code parse as Mermaid?
 - **text-overlap metrics**: BLEU, chrF, exact match
 - **type accuracy**: did the model pick the right diagram type? Includes a confusion table
-- an **LLM judge** (Claude Sonnet 5.5): how well does the prediction fulfil the description? It gives four 1–5 rubric scores.
+- an **LLM judge** (Claude Haiku 5.5): how well does the prediction fulfil the description? It gives four 1–5 rubric scores.
 - all of the above **overall and per diagram type**, alongside **reference validity** (how often the dataset's own code parses)
 
 This PR only scores strings. It doesn't load the model or run generation.
@@ -57,7 +57,7 @@ Prototyped on 2026-11-14 with `mermaid@12.3.0` (latest) and `jsdom@29.1.1` on No
   - unquoted parentheses inside flowchart labels (`C[Integrate Channels (Online and Offline)]`)
 
   This is why reference validity is reported next to model validity: a model trained on this data can't be expected to beat ~38% validity on class diagrams. It also matters for the judge: the reference it sees is often broken Mermaid (decision 9).
-- **Judge pricing** (Claude Sonnet 5.5): $2 / $10 per million input/output tokens, half that through the Message Batches API. Batches usually finish within an hour, are guaranteed within 24 h, and can't use the `fallbacks` parameter.
+- **Judge pricing** (Claude Haiku 5.5): $0.10 / $0.50 per million input/output tokens (prompts up to 100K tokens), half that through the Message Batches API. Batches usually finish within an hour, are guaranteed within 24 h, and can't use the `fallbacks` parameter.
 
 ## Design decisions to review
 
@@ -75,7 +75,8 @@ Prototyped on 2026-11-14 with `mermaid@12.3.0` (latest) and `jsdom@29.1.1` on No
 7. **One entry point, `compute_metrics()`, returns plain dicts**, so PR 5 can log them to W&B and PR 6 can write them to `metrics.json` without conversion. Validity is passed in rather than computed inside, which keeps `metrics.py` free of Node and lets unit tests run without it. Reference validity is optional (`EvalConfig.report_reference_validity`). Callers can compute it once per split and reuse it.
 
 ### LLM judge
-8. **Judge model: Claude Sonnet 5.5** (`claude-sonnet-5-5`) with **adaptive thinking at `effort: medium`**.
+8. **Judge model: Claude Haiku 5.5** (`claude-haiku-5-5`) with **adaptive thinking at `effort: medium`** (Haiku 5.5's default, set explicitly anyway).
+   - **Why Haiku:** about 20× cheaper than Sonnet 5.5. It's a less reliable judge on long diagrams, so if the PR 6 human-agreement check comes out poor, the first fix is moving to `claude-sonnet-5-5`.
    - **Swapping:** both are config values (`eval.judge.model`, `eval.judge.effort`), so moving to `claude-opus-5-5` is a one-line change. A non-Claude backend would be a new class behind the same `Judge` protocol.
    - **Requests:** made with the official `anthropic` Python SDK, pinned in `requirements.txt` to a release at least two weeks old.
 9. **The judge sees the description, the reference and the prediction.** The prompt makes two points about the reference:
@@ -102,8 +103,8 @@ Prototyped on 2026-11-14 with `mermaid@12.3.0` (latest) and `jsdom@29.1.1` on No
       - the batch id is written next to the cache, so an interrupted script resumes and fetches the results without paying again
     - **`sync`:** makes normal `messages.create` calls with a small thread pool (`max_concurrency`, default 4). It's for dry runs and debugging. The SDK's built-in retries handle 429 and 5xx errors.
 13. **Refusals** are very unlikely for this content, but `stop_reason` is checked before reading content.
-    - **Sync mode:** sends `fallbacks: "default"` with the `server-side-fallback-2026-07-01` beta, so a refused request re-runs on a fallback model. Records include `served_by`.
-    - **Batch mode:** the Batches API rejects `fallbacks`, so refusals are recorded as `error: "refusal"` and listed for a sync re-run.
+    - Haiku 5.5 has no server-side refusal fallback, so in both modes a refusal is recorded as `error: "refusal"`, excluded from means, and counted in `n_error`.
+    - If refusals ever show up in practice, `scripts/judge.py --rejudge-errors eval.judge.model=claude-sonnet-5-5` re-runs just those records on another model.
 14. **Degenerate predictions skip the API.** A prediction that is empty, or whose type is `other:empty`, gets all-1 scores locally with `reasons: "empty prediction"`. This saves money on the early, weak checkpoints.
 15. **Results are cached so re-runs don't pay twice.** Each judgment is keyed by `(id, sha1(pred), judge model, effort, PROMPT_VERSION)` and appended to `judgments.jsonl`. A re-run judges only the missing keys. Changing the prompt means bumping `PROMPT_VERSION`, which invalidates the cache on purpose.
 16. **A cost guard runs before any paid run.**
@@ -113,18 +114,18 @@ Prototyped on 2026-11-14 with `mermaid@12.3.0` (latest) and `jsdom@29.1.1` on No
     - **Dry run:** `--limit 10 --mode sync` measures real output size (thinking + JSON) for a few cents.
 17. **The judge stays separate from `compute_metrics()`.** It's slow, costs money and needs credentials, so `metrics.py` stays pure and offline. `judge.summarize()` returns the same `{"overall", "per_type"}` shape, and PR 6 stores it under a `"judge"` key in `metrics.json`. Scores are averaged per id first (over samples), then across ids.
 
-## Judge cost estimate (Sonnet 5.5, medium effort)
+## Judge cost estimate (Haiku 5.5, medium effort)
 These assumptions get replaced by measured numbers from the dry run.
 - **Per record:** about 1,200 input tokens (rubric ~800, description ~100, reference ~150, prediction ~150) and about 500–2,000 output tokens (thinking at medium effort + about 150 tokens of JSON).
 - **Test split:** 943 records.
 
 | Mode | Per test-split run |
 |---|---|
-| Sync (standard price) | about $7–21 |
-| **Batch (50% off)** | **about $3.50–10.50** |
-| Dry run (10 records, sync) | under $0.25 |
+| Sync (standard price) | about $0.35–1.05 |
+| **Batch (50% off)** | **about $0.18–0.53** |
+| Dry run (10 records, sync) | about 1¢ |
 
-Output tokens (mostly thinking) dominate the cost. Dropping to `effort: low` or switching to Haiku 5.5 is a config change if this turns out higher than expected.
+Output tokens (mostly thinking) dominate the cost. Over the project (5–8 full batch runs) this comes to roughly $1–4. Switching to `claude-sonnet-5-5` is a config change; it costs about 20× more (about $3.50–10.50 per batch run).
 
 ## Config (`EvalConfig` + `configs/baseline.yaml`)
 ```yaml
@@ -134,13 +135,13 @@ eval:
   report_reference_validity: true
   judge:
     enabled: true
-    model: claude-sonnet-5-5
+    model: claude-haiku-5-5
     effort: medium          # low | medium | high | xhigh | max
     mode: batch             # batch | sync
     max_tokens: 16000
     max_concurrency: 4      # sync mode only
     limit: null             # judge only the first N records (dry runs)
-    max_cost_usd: 15.0      # projected cost above this needs --yes
+    max_cost_usd: 2.0       # projected cost above this needs --yes
     confirm_above: 50       # records; smaller runs never ask
     cache_dir: outputs/judge_cache
 ```
@@ -230,7 +231,6 @@ class Judgment:
     id: str
     scores: JudgeScores | None         # None when error is set
     error: str | None                  # "parse", "refusal", "errored", "expired", ...
-    served_by: str | None              # model that actually answered (fallbacks)
     usage: dict                        # input/output tokens
 
 class Judge(Protocol):
@@ -256,7 +256,7 @@ Runs the validator on every reference and prints a split × type table of valid/
 ### `scripts/judge.py`
 ```
 python scripts/judge.py --config configs/baseline.yaml (--predictions FILE | --refs-as-preds --split val)
-                        [--limit N] [--mode sync|batch] [--yes] [overrides...]
+                        [--limit N] [--mode sync|batch] [--rejudge-errors] [--yes] [overrides...]
 ```
 It prints the projected cost, runs the judge, then prints a per-type table and the actual cost. With `--refs-as-preds` it sets `pred = ref` for every example, as a sanity check: references should score high on content.
 
@@ -278,7 +278,7 @@ It prints the projected cost, runs the judge, then prints a per-type table and t
 **`tests/test_judge.py`** (fake client, no network):
 - **Request contents:** model, effort and the JSON schema in `output_config`, and the prompt containing text, ref and pred
 - **Batch mode:** results matched by `custom_id` even when returned out of order; `errored` and `expired` results become `Judgment.error`
-- **Sync mode:** the `fallbacks` parameter is sent; a `refusal` stop reason is recorded rather than parsed
+- **Refusals:** a `refusal` stop reason is recorded as `error: "refusal"` rather than parsed, in both modes; `--rejudge-errors` re-sends only errored records
 - **Error handling:** invalid JSON → `error: "parse"`, excluded from means and counted in `n_error`
 - **Degenerate predictions:** an empty prediction never reaches the client
 - **Cache:** a second run makes 0 calls; changing `PROMPT_VERSION` or the prediction text triggers a new call
@@ -302,10 +302,10 @@ About 18% of training targets are invalid Mermaid, so the model is partly traine
 - [ ] OK with exact pins on mermaid 12.3.0 / jsdom 29.1.1 and Node ≥ 22.12 as a setup requirement (decision 2)
 - [ ] OK with exact match after `normalize_code`, so indentation counts (decision 4)
 - [ ] OK with corpus-level BLEU/chrF on a 0–100 scale (decision 5)
-- [ ] OK with Sonnet 5.5 at medium effort, batch mode by default (decisions 8, 12)
+- [ ] OK with Haiku 5.5 at medium effort, batch mode by default (decisions 8, 12)
 - [ ] OK with the judge seeing text + reference + prediction, with the reference treated as a content guide that may have syntax errors (9)
 - [ ] OK with the four 1–5 rubric fields, and with syntax excluded from the judge (10)
 - [ ] OK with failed and refused judgments being excluded from means and counted, not scored 0 (11, 13)
-- [ ] OK with the cost guard: `--yes` required above $15 projected (16)
+- [ ] OK with the cost guard: `--yes` required above $2 projected (16)
 - [ ] OK with the judge kept out of `compute_metrics()` and out of the training loop (17, Scope)
 - [ ] OK with training on invalid references as-is for the baseline (open question)
