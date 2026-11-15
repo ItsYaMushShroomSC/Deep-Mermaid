@@ -15,7 +15,7 @@ Decisions already made:
 - **Weights & Biases by default**: metrics go to a W&B run, and trained model checkpoints are uploaded as W&B model artifacts **under that same run**
 - Environment: **pip + requirements.txt**
 - Encoder input uses Qwen3-Embedding's instruct format: `"Instruct: Describe a Mermaid diagram to generate\nQuery:<text>"` (no space after `Query:`, matching the documented format)
-- Encoder states are computed **on the fly** for each batch, with no disk caching
+- Encoder states for train/val are **computed once and cached** (the encoder is frozen), so training skips the encoder; generation and the test set encode on the fly. Originally on the fly; changed in 05-train.md
 - Reported numbers use **temperature sampling, T=1.0** (configurable; greedy available as `temperature=0`)
 - Data: **`Deep-Mermaid-SCJ/MermaidDatasetFixed`**, a cleaned copy of `Celiadraw/text-to-mermaid` in which every diagram parses and `diagram_type` is stored as a column (9,361 rows, `prompt`→`output`, train-only; see [scripts/clean_dataset/](../../scripts/clean_dataset/)). Originally `Celiadraw/text-to-mermaid` (9,748 rows). It gets a seeded 80/10/10 split stratified by type. `include_types` = flowchart, sequenceDiagram, classDiagram, erDiagram, stateDiagram, gantt, mindmap. Token limits are 128 source / 512 target (see 01-scaffolding.md for the dataset profile).
 - Eval also reports **reference-code validity per type** as the best achievable score. It was 82.1% on the original dataset and is 100% after cleaning.
