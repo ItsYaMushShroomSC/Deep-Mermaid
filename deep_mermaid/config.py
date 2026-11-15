@@ -78,7 +78,7 @@ class TrainConfig:
     warmup_steps: int = 1000
     max_steps: int = 20000
     grad_clip: float = 1.0
-    label_smoothing: float = 0.1
+    label_smoothing: float = 0.0  # >0 + T=1.0 sampling injects random tokens; see docs/plans/03-model.md
     mixed_precision: Literal["no", "fp16", "bf16"] = "bf16"
     eval_every: int = 500
     gen_eval_every: int = 2000

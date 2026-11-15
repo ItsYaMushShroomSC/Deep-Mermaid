@@ -43,7 +43,7 @@ train:
   warmup_steps: 1000
   max_steps: 20000
   grad_clip: 1.0
-  label_smoothing: 0.1
+  label_smoothing: 0.0           # keep 0 with temperature sampling (see 03-model.md)
   mixed_precision: bf16          # no | fp16 | bf16
   eval_every: 500
   gen_eval_every: 2000
