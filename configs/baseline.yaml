@@ -7,13 +7,15 @@ output_dir: outputs/baseline
 
 data:
   datasets:
-    - name: Celiadraw/text-to-mermaid
+    # Cleaned copy of Celiadraw/text-to-mermaid: every diagram parses with Mermaid 12.3.0.
+    # Private: needs Deep-Mermaid-SCJ org membership + `hf auth login`. See scripts/clean_dataset/.
+    - name: Deep-Mermaid-SCJ/MermaidDatasetFixed
       config: null
       splits: {train: train, val: null, test: null}   # null -> seeded stratified split from train
       text_field: prompt
       code_field: output
-      type_field: null                                # null -> infer from code
-      revision: ad67c9eda53c5d95c5968fe1b10995e23f42fa67  # pinned HF dataset commit
+      type_field: diagram_type                        # stored label; null -> infer from code
+      revision: 46b029cf6ee9473aaadea9c1b81a206fd7a4041b  # pinned HF dataset commit
   split_ratios: [0.8, 0.1, 0.1]
   split_seed: 0                                       # separate from top-level seed: test set stays fixed
   max_src_len: 128

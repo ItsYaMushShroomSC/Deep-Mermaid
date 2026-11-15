@@ -295,6 +295,8 @@ It prints the projected cost, runs the judge, then prints a per-type table and t
 - The measured cost per record from the dry run is recorded in the PR description, replacing the estimate above.
 
 ## Open question (not part of this PR)
+> **Resolved:** the references were cleaned instead, for train, val and test alike. Every diagram in [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed) parses, 99.1% of our 7 types were kept, and the config now uses it. See [scripts/clean_dataset/](../../scripts/clean_dataset/). The text below is kept as the original motivation.
+
 About 18% of training targets are invalid Mermaid, so the model is partly trained to produce invalid code. That is especially true for class and ER diagrams, where 58–62% of references are invalid. One option for later is a `data.drop_invalid_refs` flag that runs the validator in PR 2's pipeline. It would apply to train only, so that val/test stay comparable. For the baseline the plan is to **train on the data as-is** and report reference validity as the ceiling. That keeps the baseline "standard" and leaves cleaning the data as one of the later experiments.
 
 ## Review checklist
