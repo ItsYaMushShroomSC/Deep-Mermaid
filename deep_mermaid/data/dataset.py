@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass
 
@@ -97,3 +98,11 @@ class MermaidDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, i: int) -> dict:
         return self._items[i]
+
+    def subset(self, indices: list[int]) -> "MermaidDataset":
+        """A dataset holding items ``indices`` (in that order), without re-tokenizing."""
+        sub = copy.copy(self)
+        sub.examples = [self.examples[i] for i in indices]
+        sub._items = [self._items[i] for i in indices]
+        sub.n_dropped, sub.drops = 0, {"overlong_src": 0, "overlong_tgt": 0}
+        return sub

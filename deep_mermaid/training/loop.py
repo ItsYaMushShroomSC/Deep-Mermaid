@@ -185,7 +185,8 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
     # ---- loop
     model.train()
     it = batches()
-    running, n_running, t_start = 0.0, 0, time.time()
+    # Running loss stays on the device; .item() only at log time (no CPU-GPU sync every batch).
+    running, n_running, t_start = torch.zeros((), device=accelerator.device), 0, time.time()
     try:
         while step < tc.max_steps and (stop_at is None or step < stop_at):
             batch = next(it)
@@ -197,7 +198,7 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
                     grad_norm = accelerator.clip_grad_norm_(model.parameters(), tc.grad_clip)
                 optimizer.step()
                 optimizer.zero_grad()
-            running += loss.item()
+            running += loss.detach().float()
             n_running += 1
             if not accelerator.sync_gradients:
                 continue
@@ -206,12 +207,13 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
 
             if step % tc.log_every == 0 or step == tc.max_steps:
                 lr = scheduler.get_last_lr()[0]
-                accelerator.log({"train/loss": running / n_running, "train/lr": lr,
+                train_loss = (running / n_running).item()
+                accelerator.log({"train/loss": train_loss, "train/lr": lr,
                                  "train/grad_norm": float(grad_norm) if grad_norm is not None else None},
                                 step=step)
                 log.info("step %d/%d  loss %.4f  lr %.2e  (%.2fs/step)", step, tc.max_steps,
-                         running / n_running, lr, (time.time() - t_start) / tc.log_every)
-                running, n_running, t_start = 0.0, 0, time.time()
+                         train_loss, lr, (time.time() - t_start) / tc.log_every)
+                running, n_running, t_start = torch.zeros_like(running), 0, time.time()
             if step % tc.eval_every == 0 or step == tc.max_steps:
                 evaluate()
             if step % tc.gen_eval_every == 0 or step == tc.max_steps:

@@ -12,7 +12,6 @@ Writes <output_dir>/<run_name>/{config.yaml, best/, last/}.
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import logging
 import random
@@ -41,10 +40,32 @@ def overfit_subset(dataset, n: int, seed: int):
             if pools[t] and len(order) < n:
                 order.append(pools[t].pop(0))
     rng.shuffle(order)
-    sub = copy.copy(dataset)
-    sub.examples = [dataset.examples[i] for i in order]
-    sub._items = [dataset._items[i] for i in order]
-    return sub
+    return dataset.subset(order)
+
+
+RUN_ARGS = "run_args.json"
+
+
+def resolve_run(args) -> tuple:
+    """(cfg, run_dir, overfit_n). A new run records its CLI mode in RUN_DIR/run_args.json;
+    --resume reads it back, so resuming an --overfit run keeps its subset."""
+    if args.resume:  # the run's own resolved config (overfit overrides included), plus any new overrides
+        if args.overfit:
+            raise SystemExit("--overfit can't be combined with --resume (the run's own mode is reused)")
+        cfg = load_config(args.resume / "config.yaml", args.overrides)
+        run_args = args.resume / RUN_ARGS
+        overfit = json.loads(run_args.read_text()).get("overfit") if run_args.exists() else None
+        return cfg, args.resume, overfit
+    overrides = (OVERFIT_OVERRIDES if args.overfit else []) + args.overrides
+    cfg = load_config(args.config, overrides)
+    if args.overfit:
+        cfg.wandb.tags = [*cfg.wandb.tags, "overfit"]
+    name = cfg.wandb.run_name or datetime.now().strftime("%Y%m%d-%H%M%S") + ("-overfit" if args.overfit else "")
+    run_dir = Path(cfg.output_dir) / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / RUN_ARGS).write_text(json.dumps({"overfit": args.overfit, "config": str(args.config),
+                                                "overrides": args.overrides}, indent=2))
+    return cfg, run_dir, args.overfit
 
 
 def upload_only(run_dir: Path) -> None:
@@ -75,16 +96,7 @@ def main() -> None:
     if args.upload_only:
         return upload_only(args.upload_only)
 
-    if args.resume:  # the run's own resolved config, plus any new overrides
-        cfg = load_config(args.resume / "config.yaml", args.overrides)
-        run_dir = args.resume
-    else:
-        overrides = (OVERFIT_OVERRIDES if args.overfit else []) + args.overrides
-        cfg = load_config(args.config, overrides)
-        if args.overfit:
-            cfg.wandb.tags = [*cfg.wandb.tags, "overfit"]
-        name = cfg.wandb.run_name or datetime.now().strftime("%Y%m%d-%H%M%S") + ("-overfit" if args.overfit else "")
-        run_dir = Path(cfg.output_dir) / name
+    cfg, run_dir, overfit = resolve_run(args)
 
     from deep_mermaid.data import build_datasets, load_tokenizer
     from deep_mermaid.modeling import build_model
@@ -92,8 +104,8 @@ def main() -> None:
 
     tokenizer = load_tokenizer(cfg.model)
     datasets = build_datasets(cfg, tokenizer)
-    if args.overfit:
-        sub = overfit_subset(datasets["train"], args.overfit, cfg.seed)
+    if overfit:
+        sub = overfit_subset(datasets["train"], overfit, cfg.seed)
         datasets = {"train": sub, "val": sub}
     model = build_model(cfg, tokenizer)
     n_train = model.num_parameters(trainable_only=True)
@@ -101,10 +113,10 @@ def main() -> None:
                  len(datasets["train"]), len(datasets["val"]))
 
     result = train(cfg, model, tokenizer, datasets, run_dir=run_dir, resume=bool(args.resume),
-                   overfit=bool(args.overfit))
+                   overfit=bool(overfit))
     logging.info("done: best val loss %.4f at step %s -> %s", result.best_val_loss, result.best_step, result.best_dir)
 
-    if args.overfit:  # pass criteria (plan decision 10)
+    if overfit:  # pass criteria (plan decision 10)
         m = result.gen_metrics["overall"] if result.gen_metrics else {}
         train_loss = result.val_history[-1][1] if result.val_history else float("inf")  # val set == train set
         em, valid = m.get("exact_match", 0.0), m.get("validity")

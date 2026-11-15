@@ -347,3 +347,44 @@ def test_keep_old_versions_skips_pruning(tmp_path):
     assert called == []
     up.finish(keep_old_versions=False, api=api)
     assert len(called) == 1
+
+
+# ---------------------------------------------------------------- scripts/train.py
+
+def test_dataset_subset_keeps_items_and_examples_aligned(setup):
+    _, _, ds = setup
+    train_ds = ds["train"]
+    n = len(train_ds)
+    sub = train_ds.subset([3, 0, 5])
+    assert len(sub) == 3 and len(train_ds) == n                       # original untouched
+    assert [sub[i] for i in range(3)] == [train_ds[3], train_ds[0], train_ds[5]]
+    assert sub.examples == [train_ds.examples[3], train_ds.examples[0], train_ds.examples[5]]
+    assert sub.specials == train_ds.specials and sub.split == train_ds.split
+
+
+def test_resume_of_overfit_run_reuses_its_mode(tmp_path):
+    from argparse import Namespace
+
+    from scripts.train import resolve_run
+
+    new = Namespace(config="configs/baseline.yaml", overfit=8, resume=None,
+                    overrides=[f"output_dir={tmp_path}", "wandb.run_name=r1"])
+    cfg, run_dir, overfit = resolve_run(new)
+    assert overfit == 8 and run_dir == tmp_path / "r1"
+    assert cfg.train.max_steps == 1000 and cfg.model.dropout == 0.0 and "overfit" in cfg.wandb.tags
+    from deep_mermaid.config import save_config
+
+    save_config(cfg, run_dir / "config.yaml")                         # train() writes this
+
+    resumed = Namespace(config="configs/baseline.yaml", overfit=None, resume=run_dir, overrides=[])
+    cfg2, run_dir2, overfit2 = resolve_run(resumed)
+    assert overfit2 == 8 and run_dir2 == run_dir and cfg2.train.max_steps == 1000
+
+    with pytest.raises(SystemExit, match="--resume"):
+        resolve_run(Namespace(config="configs/baseline.yaml", overfit=4, resume=run_dir, overrides=[]))
+
+    full = Namespace(config="configs/baseline.yaml", overfit=None, resume=None,
+                     overrides=[f"output_dir={tmp_path}", "wandb.run_name=r2"])
+    _, run_dir3, _ = resolve_run(full)
+    save_config(load_config("configs/baseline.yaml"), run_dir3 / "config.yaml")
+    assert resolve_run(Namespace(config="x", overfit=None, resume=run_dir3, overrides=[]))[2] is None
