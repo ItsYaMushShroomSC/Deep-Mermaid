@@ -54,11 +54,13 @@ class MermaidSeq2Seq(nn.Module):
     @torch.no_grad()
     def generate(self, src_ids: torch.Tensor, src_mask: torch.Tensor, *, temperature: float = 1.0,
                  top_p: Optional[float] = None, max_new_tokens: int = 512,
-                 generator: Optional[torch.Generator] = None) -> list[list[int]]:
+                 generator: Optional[torch.Generator] = None, use_cache: bool = True) -> list[list[int]]:
         """Return generated token ids per example, without BOS/EOS.
 
         temperature=0 -> greedy. Runs in eval mode and restores the previous
-        mode afterwards (PR 5 calls this mid-training).
+        mode afterwards (PR 5 calls this mid-training). use_cache=True decodes
+        incrementally with a KV cache (same outputs, much faster);
+        use_cache=False re-runs the decoder on the whole prefix each step.
         """
         was_training = self.training
         self.eval()
@@ -68,8 +70,14 @@ class MermaidSeq2Seq(nn.Module):
             sp = self.specials
             seq = torch.full((B, 1), sp.bos_id, dtype=torch.long, device=device)
             done = torch.zeros(B, dtype=torch.bool, device=device)
-            for _ in range(min(max_new_tokens, self.decoder.max_positions)):
-                hidden = self.decoder(seq, memory, src_mask)[:, -1]
+            if use_cache:
+                memory_kv = self.decoder.precompute_memory_kv(memory)
+                cache = self.decoder.empty_cache()
+            for pos in range(min(max_new_tokens, self.decoder.max_positions)):
+                if use_cache:
+                    hidden = self.decoder.step(seq[:, -1], pos, memory_kv, src_mask, cache)
+                else:
+                    hidden = self.decoder(seq, memory, src_mask)[:, -1]
                 logits = self.decoder.logits(hidden).float()
                 nxt = self._pick(logits, temperature, top_p, generator)
                 nxt = torch.where(done, torch.full_like(nxt, sp.pad_id), nxt)
