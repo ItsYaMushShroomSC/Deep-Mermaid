@@ -88,7 +88,7 @@ requirements.txt
   All of this is set from config so it can be scaled up later.
 - **Loss**: cross-entropy over real target positions only. Label smoothing defaults to **0.0**, because smoothing combined with T=1.0 sampling would inject random tokens (see 03-model.md).
 - **generate()**: temperature sampling (`temperature=1.0`, optional `top_p`), with `temperature=0` meaning greedy, plus `max_new_tokens`. Generation uses a fixed RNG seed so eval runs can be reproduced. `n_samples` (default 1) lets eval average metrics over several samples to reduce sampling noise. No KV cache for v1; it can be added if eval turns out to be slow.
-- **Small-data regularization** (~7.8k train pairs, decoder trained from scratch): dropout 0.1–0.2, weight decay, early stopping on val loss (patience in config), and decoder size set from config so it can be shrunk to 4 layers × 384 if it overfits.
+- **Small-data regularization** (~7.8k train pairs, decoder trained from scratch): dropout 0.1–0.2, weight decay, keeping the best checkpoint by val loss (no early stopping; every run completes its schedule, see 05-train.md), and decoder size set from config so it can be shrunk to 4 layers × 384 if it overfits.
 
 ## Training loop (`scripts/train.py`)
 - Uses `Accelerator(mixed_precision="bf16", gradient_accumulation_steps=…)`.
@@ -146,7 +146,7 @@ PR 1 gets the same gate. This master plan is only the overall roadmap; each PR's
 | 2 | `baseline/02-data` | registry, preprocess (fences, type inference, type filter, length drop, dedupe/leak check), stratified split, dataset + collate, `inspect_data.py` | 1 | unit tests pass; `inspect_data.py` prints stats for the chosen dataset |
 | 3 | `baseline/03-model` | frozen encoder + instruct prefix, bridge, decoder, seq2seq loss, `generate()` (temperature/greedy, seeded) | 1 | forward gives a finite loss; causal-mask test; encoder has 0 trainable params |
 | 4 | `baseline/04-eval-tools` | Node validator (pinned mermaid), Python wrapper, BLEU/chrF/EM, type accuracy + confusion table, per-type aggregation | 1 | valid/invalid snippets classified correctly; metric tests on fixtures |
-| 5 | `baseline/05-train` | `train.py` (accelerate, AdamW + warmup/cosine, eval, early stopping, best-ckpt by val loss, W&B logging + model artifacts in the same run) | 2, 3 | `--overfit 32` drives loss to ~0 and reproduces the targets |
+| 5 | `baseline/05-train` | `train.py` (accelerate, AdamW + warmup/cosine, eval, best-ckpt by val loss (no early stopping), W&B logging + model artifacts in the same run) | 2, 3 | `--overfit 32` drives loss to ~0 and reproduces the targets |
 | 6 | `baseline/06-evaluate` | `evaluate.py` → `predictions.jsonl` + `metrics.json` + per-type table; README "Baseline results" section | 4, 5 | test-split metrics recorded for the trained baseline |
 
 Commits and PR bodies use the attribution lines from the session config.

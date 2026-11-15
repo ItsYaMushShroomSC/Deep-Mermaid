@@ -5,7 +5,7 @@ Branch: `baseline/05-train` · Depends on: PRs 1–4 and the cleaned-dataset PR 
 ## Goal
 `scripts/train.py` trains the baseline end to end:
 - an **accelerate** loop over the trainable parameters (bridge + decoder)
-- **val loss/perplexity** every `eval_every` steps, with **early stopping** and the **best checkpoint chosen by val loss**
+- **val loss/perplexity** every `eval_every` steps, with the **best checkpoint chosen by val loss**. There is **no early stopping**: every run completes its full `max_steps` schedule.
 - a periodic **generation check** on a fixed val subset, scored with PR 4's validator and metrics
 - **W&B logging**, with the best model uploaded as an artifact in the same run
 - `--overfit N`: an end-to-end sanity check
@@ -32,7 +32,7 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
 - **Data:** 7,478 / 934 / 934 examples. At `batch_size=16`, that's **468 steps per epoch**.
 - **Target lengths in tokens:** median 61, p95 178, max 303.
 - **Steps:** the configured `max_steps=20000` is about 43 epochs.
-- **Speed on the Mac (MPS):** about 1.4–2.3 s per training step at batch 16 (measured in PR 3), so roughly 15 min per epoch.
+- **Compute: we'll train on a GPU.** For reference, the Mac (MPS) does about 1.4–2.3 s per training step at batch 16 (measured in PR 3), roughly 15 min per epoch, so the Mac is only for `--overfit` and debugging.
 - **Mixed precision on MPS:** `Accelerator(mixed_precision="bf16")` is accepted but **silently runs fp32** (outputs stay `float32`). bf16 only takes effect on CUDA.
 - **Generation on MPS, batch of 32, no KV cache:**
   - 64 new tokens took **7 s**; 256 new tokens took **36 s**. The cost grows faster than linearly, because every step re-runs the whole prefix.
@@ -44,20 +44,21 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
    - gradient accumulation through `accelerator.accumulate`
    - clipping with `accelerator.clip_grad_norm_` at `grad_clip=1.0`
 
-   The same script runs on CPU, MPS or one GPU, and `accelerate launch` should handle multi-GPU (DDP), though it isn't tested until there's a GPU machine. The generation check runs on the main process only.
+   The same script runs on one GPU (the target), on MPS or on CPU. `accelerate launch` should also handle multi-GPU (DDP), but that isn't tested. The generation check runs on the main process only. On the GPU, `mixed_precision: bf16` takes effect (on MPS it's silently fp32).
 2. **Optimizer and schedule.**
    - **Optimizer:** AdamW (lr 3e-4, betas 0.9/0.98, weight decay 0.01) over `requires_grad` parameters only. LayerNorm weights, biases and embeddings are excluded from weight decay (the standard split).
    - **Schedule:** a `LambdaLR` with linear warmup over `warmup_steps`, then cosine decay to 0 at `max_steps`.
-3. **Proposed: `max_steps` 20,000 → 10,000** (about 21 epochs). 43 epochs is far more than a from-scratch decoder on 7.5k examples needs, and early stopping will very likely trigger first. But the cosine schedule is stretched over `max_steps`, so a long cap keeps the LR near its peak when training stops. 10k keeps the schedule meaningful and still leaves room. `warmup_steps` stays 1,000 (about 2 epochs).
+3. **`max_steps` 20,000 → 10,000 (about 21 epochs), and it's the length of every run.** The cosine schedule decays the LR to 0 exactly at `max_steps`, and runs always finish, so the low-LR phase at the end always happens. 43 epochs is far more than a from-scratch decoder on 7.5k examples should need, and 21 still leaves room. `warmup_steps` stays 1,000 (about 2 epochs).
+   - **How to tune it:** the first real run shows where val loss bottoms out. If that's well before 10k, the final baseline run uses a `max_steps` near that point, so the decay ends where the model is best. If val loss is still falling at 10k, raise it. Either way it's a config value, and later experiments reuse whatever the baseline used.
 4. **Val loss is token-weighted.** Every val batch adds `loss × n_target_tokens` to a running sum, and the result is the sum divided by all target tokens. This matches the training loss definition, and isn't skewed by short diagrams in small batches. **Perplexity** = `exp(val_loss)`.
-5. **Early stopping and best checkpoint.**
-   - Every `eval_every` (500) steps: compute val loss. If it's a new best, save `best/`.
-   - Stop after `early_stopping_patience` (5) evals without improvement, i.e. 2,500 steps.
-   - The run always ends with a final eval.
+5. **Best checkpoint, no early stopping.**
+   - Every `eval_every` (500) steps, plus once at the end: compute val loss. If it's a new best, save `best/`.
+   - Overfitting late in a run doesn't hurt the result, because `best/` keeps the lowest-val-loss weights wherever they occurred. Early stopping would only have saved compute, and on a GPU that matters little. Running to the end also shows the full val-loss curve, which is what decision 3's tuning needs.
+   - `train.early_stopping_patience` is **removed** from the config. Unknown keys raise an error, so an old override fails loudly instead of being silently ignored.
 6. **Generation check** (every `gen_eval_every` = 2,000 steps, on the main process):
    - **Subset:** a **fixed** subset of `gen_eval_samples` (200) val examples, picked once at startup, proportional to type with at least 5 per type. The same examples every time, so the curves are comparable.
    - **Decoding:** uses `cfg.generation` (T=1.0, seeded generator, re-seeded at every check), so sampling noise doesn't change between checks.
-   - **Length cap:** `max_new_tokens` = longest reference in the subset + 16 (about 320 instead of 512). That bounds the worst case on MPS to about 6 minutes per check. On a GPU it should be well under a minute.
+   - **Length cap:** `max_new_tokens` = longest reference in the subset + 16 (about 320 instead of 512). That bounds the worst case on MPS to about 6 minutes per check; on the GPU it should be well under a minute, but it's still worth bounding.
    - **Scoring:** predictions are decoded (`skip_special_tokens`) and passed through `normalize_code`, like the references. Then `validate_mermaid` and `compute_metrics` (PR 4) produce validity, type accuracy, BLEU, chrF and EM, overall and per type.
    - **Without Node:** if the validator can't run, the check logs a warning and skips validity only. Training never crashes because of the validator.
    - **Samples:** each check also logs a table of 10 sample generations (prompt, reference, prediction, valid).
@@ -70,7 +71,7 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
    - **`last/`:** `accelerator.save_state()`, holding the model, optimizer, scheduler, RNG states and step. It's overwritten at each eval. `--resume <run dir>` continues from it.
 8. **Proposed: upload to W&B once, at the end of training**, rather than on every new best as the roadmap said.
    - **Why:** each upload is about 415 MB, the weights change completely each time so W&B can't deduplicate them, and a run may improve 10+ times.
-   - **What gets uploaded:** the artifact `model-<run_id>` with aliases `best` and `step-<N>`, uploaded from a `finally:` block so it also happens after early stopping or Ctrl-C.
+   - **What gets uploaded:** the artifact `model-<run_id>` with aliases `best` and `step-<N>`, uploaded from a `finally:` block so it also happens after Ctrl-C or a crash inside the loop.
    - **If the process is killed outright:** the checkpoint is still in `best/` on disk, and `scripts/train.py --upload-only <run dir>` uploads it later.
    - Optimizer state is never uploaded.
 9. **Logging.**
@@ -80,13 +81,14 @@ Measured on 2026-11-15 with the merged code and the cleaned dataset:
      - `val/loss`, `val/ppl`, `val/best_loss` at every eval
      - `gen/<metric>` and `gen/<type>/<metric>` at every generation check
    - **Console:** the same numbers, plus the per-type table from `format_table`.
-10. **`--overfit N`, the end-to-end check.** It trains on the first N train examples (stratified) and evaluates on the same N, with dropout 0 and `temperature=0` for the generation check, and `max_steps=1000`, `warmup_steps=50`, `eval_every=100`, `gen_eval_every=500`. W&B logs to the `overfit` tag. Pass: train loss < 0.05, and greedy generation reproduces at least 95% of the N targets exactly, all of them valid. The defaults are N=32 and about 30 minutes on MPS.
+10. **`--overfit N`, the end-to-end check.** It trains on the first N train examples (stratified) and evaluates on the same N, with dropout 0 and `temperature=0` for the generation check, and `max_steps=1000`, `warmup_steps=50`, `eval_every=100`, `gen_eval_every=500`. W&B logs to the `overfit` tag. Pass: train loss < 0.05, and greedy generation reproduces at least 95% of the N targets exactly, all of them valid. The defaults are N=32, which takes a few minutes on the GPU or about 30 minutes on MPS.
 11. **Seeds:** `set_seed(cfg.seed)` at startup, the seeded train-loader generator (PR 2), and the generation seed (decision 6). The same config should give the same run on the same hardware. GPU kernels may cause small differences.
 
 ## Config changes
 ```yaml
 train:
-  max_steps: 10000          # was 20000 (decision 3)
+  max_steps: 10000          # was 20000; every run trains this long (decision 3)
+  # early_stopping_patience: removed (decision 5)
   log_every: 50             # new: train/* logging interval
 wandb:
   log_model: true           # now means "upload best/ at the end of the run" (decision 8)
@@ -126,7 +128,7 @@ def upload_artifact(run, path, aliases: list[str]) -> None
 # loop.py
 @dataclass
 class TrainResult:
-    best_dir: Path; best_val_loss: float; best_step: int; last_step: int; stopped_early: bool; run_id: str | None
+    best_dir: Path; best_val_loss: float; best_step: int; last_step: int; run_id: str | None
 
 def train(cfg, model, tokenizer, loaders, *, run_dir, resume=False, overfit=False) -> TrainResult
 ```
@@ -138,7 +140,7 @@ They use the tiny model and fake tokenizer from `conftest.py`, with fake rows th
 - **Val loss:** equals a reference computed by summing token-level cross-entropy over the whole val set. Batch size doesn't change it.
 - **The loop:** a short run lowers train loss. Encoder weights stay byte-identical.
   - `best/` is written with the expected files, and `load_best()` rebuilds a model with identical logits.
-- **Early stopping:** with a validation set the model can't improve on, the run stops after `patience` evals, and `stopped_early` is set.
+- **No early stopping:** with a validation set the model can't improve on, the run still reaches `max_steps`, and `best/` holds the step with the lowest val loss.
 - **Resume:** run 20 steps, then resume to 40. The step count, scheduler LR and best val loss continue, rather than restarting.
 - **Generation check:**
   - the subset is stratified and deterministic
@@ -153,11 +155,12 @@ They use the tiny model and fake tokenizer from `conftest.py`, with fake rows th
 - A short real run (`train.max_steps=1500`) shows val loss falling, and a generation check with metrics for all 7 types.
 
 ## Open items
-- **Compute target.** It only changes config values (`batch_size`, `grad_accum`, `mixed_precision`). On MPS, the full baseline is roughly 15 min per epoch plus the generation checks. Early stopping is likely somewhere in 5–15 epochs (about 1–4 hours), but that's a guess until the first run.
+- **GPU details.** The model and type of GPU only change config values (`batch_size`, `grad_accum`, `mixed_precision`). Once it's known, the first real run gives the time per step, and with that the time for a full 10k-step run.
 - **W&B team entity.** `wandb.entity: null` logs to each person's own account. Set it to the team's entity so runs are shared.
 
 ## Review checklist
-- [ ] OK with `max_steps` 20,000 → 10,000 (decision 3)
+- [ ] OK with no early stopping: every run trains for the full `max_steps`, and `best/` keeps the lowest val loss (decision 5)
+- [ ] OK with `max_steps` 20,000 → 10,000, tuned after the first run (decision 3)
 - [ ] OK with the generation check: 200 fixed val examples, T=1.0 with a fixed seed, length capped at the longest reference + 16 (decision 6)
 - [ ] OK with uploading the best model to W&B once at the end, instead of on every improvement (decision 8)
 - [ ] OK with the `--overfit 32` pass criteria (decision 10)
