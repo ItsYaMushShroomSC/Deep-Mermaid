@@ -22,8 +22,8 @@ def test_baseline_yaml_loads():
     assert isinstance(cfg, Config)
     (ds,) = cfg.data.datasets
     assert isinstance(ds, DatasetSpec)
-    assert ds.name == "Celiadraw/text-to-mermaid"
-    assert (ds.text_field, ds.code_field, ds.type_field) == ("prompt", "output", None)
+    assert ds.name == "Deep-Mermaid-SCJ/MermaidDatasetFixed"
+    assert (ds.text_field, ds.code_field, ds.type_field) == ("prompt", "output", "diagram_type")
     assert ds.splits == {"train": "train", "val": None, "test": None}
     assert cfg.data.split_ratios == (0.8, 0.1, 0.1)
     assert cfg.data.include_types == [
@@ -32,7 +32,7 @@ def test_baseline_yaml_loads():
     ]
     assert cfg.data.instruct_prefix.endswith("\nQuery:")
     assert cfg.data.split_seed == 0
-    assert ds.revision == "ad67c9eda53c5d95c5968fe1b10995e23f42fa67"
+    assert ds.revision == "46b029cf6ee9473aaadea9c1b81a206fd7a4041b"
     assert cfg.train.lr == pytest.approx(3e-4) and isinstance(cfg.train.lr, float)
     assert cfg.train.betas == (0.9, 0.98)
     assert cfg.train.log_with == "wandb"

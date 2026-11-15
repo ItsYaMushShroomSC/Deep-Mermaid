@@ -14,12 +14,20 @@ wandb login            # once; training logs to Weights & Biases by default
 pytest                 # run the test suite
 ```
 
+### Dataset access
+We train on [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed), a cleaned copy of `Celiadraw/text-to-mermaid` in which every diagram parses with Mermaid 12.3.0. It also stores each diagram's type in a `diagram_type` column. The repo is **private**, so to load it:
+1. Join the `Deep-Mermaid-SCJ` organization on Hugging Face.
+2. Create a **Read** token at huggingface.co/settings/tokens.
+3. Run `hf auth login` (in the venv) and paste the token there. Don't paste it anywhere else.
+
+How the copy was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/).
+
 ### Evaluation tools
 The Mermaid syntax validator needs Node ≥ 22.12:
 
 ```bash
 (cd tools/mermaid_validator && npm ci)    # exact pinned mermaid + jsdom
-python scripts/inspect_data.py --samples 0 --validate   # reference validity per split and type
+python scripts/inspect_data.py --samples 0 --validate   # reference validity per split and type (100% on the cleaned data)
 ```
 
 The LLM judge (Claude Haiku 5.5 by default; see `eval.judge` in the config) needs Anthropic credentials: set `ANTHROPIC_API_KEY`, or run `ant auth login`. A dry run on 10 references costs about 1¢:

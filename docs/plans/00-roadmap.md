@@ -17,8 +17,8 @@ Decisions already made:
 - Encoder input uses Qwen3-Embedding's instruct format: `"Instruct: Describe a Mermaid diagram to generate\nQuery:<text>"` (no space after `Query:`, matching the documented format)
 - Encoder states are computed **on the fly** for each batch, with no disk caching
 - Reported numbers use **temperature sampling, T=1.0** (configurable; greedy available as `temperature=0`)
-- Data: **`Celiadraw/text-to-mermaid`** (9,748 rows, `prompt`→`output`, train-only). It gets a seeded 80/10/10 split stratified by type. `include_types` = flowchart, sequenceDiagram, classDiagram, erDiagram, stateDiagram, gantt, mindmap. Token limits are 128 source / 512 target (see 01-scaffolding.md for the dataset profile).
-- Eval also reports **reference-code validity per type** as the best achievable score, because some references are invalid Mermaid.
+- Data: **`Deep-Mermaid-SCJ/MermaidDatasetFixed`**, a cleaned copy of `Celiadraw/text-to-mermaid` in which every diagram parses and `diagram_type` is stored as a column (9,361 rows, `prompt`→`output`, train-only; see [scripts/clean_dataset/](../../scripts/clean_dataset/)). Originally `Celiadraw/text-to-mermaid` (9,748 rows). It gets a seeded 80/10/10 split stratified by type. `include_types` = flowchart, sequenceDiagram, classDiagram, erDiagram, stateDiagram, gantt, mindmap. Token limits are 128 source / 512 target (see 01-scaffolding.md for the dataset profile).
+- Eval also reports **reference-code validity per type** as the best achievable score. It was 82.1% on the original dataset and is 100% after cleaning.
 
 ## Repo layout
 ```
