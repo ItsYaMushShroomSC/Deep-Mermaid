@@ -30,8 +30,10 @@ class FakeTokenizer:
     def convert_tokens_to_ids(self, tok):
         return self.SPECIALS.get(tok)
 
-    def decode(self, ids):
-        return " ".join(self.inv[i] for i in ids)
+    def decode(self, ids, skip_special_tokens=False):
+        if skip_special_tokens:
+            ids = [i for i in ids if i not in self.SPECIALS.values()]
+        return " ".join(self.inv.get(i, f"<{i}>") for i in ids)  # unseen ids: a model can emit any id
 
 
 @pytest.fixture

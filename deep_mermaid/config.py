@@ -76,15 +76,17 @@ class TrainConfig:
     weight_decay: float = 0.01
     betas: tuple[float, float] = (0.9, 0.98)
     warmup_steps: int = 1000
-    max_steps: int = 20000
+    max_steps: int = 10000  # every run trains this long; no early stopping (docs/plans/05-train.md)
     grad_clip: float = 1.0
     label_smoothing: float = 0.0  # >0 + T=1.0 sampling injects random tokens; see docs/plans/03-model.md
     mixed_precision: Literal["no", "fp16", "bf16"] = "bf16"
     eval_every: int = 500
     gen_eval_every: int = 2000
     gen_eval_samples: int = 200
-    early_stopping_patience: int = 5
-    gradient_checkpointing: bool = False
+    gradient_checkpointing: bool = False  # unused: the frozen encoder stores no activations
+    log_every: int = 50
+    cache_encoder: bool = True  # encode train/val sources once and train from the cache
+    encoder_cache_dir: str = "outputs/encoder_cache"
     log_with: Literal["wandb", "tensorboard", "none"] = "wandb"
 
 
@@ -95,7 +97,9 @@ class WandbConfig:
     run_name: Optional[str] = None  # None -> auto-generated
     tags: list[str] = field(default_factory=lambda: ["baseline"])
     log_model: bool = True  # upload checkpoints as artifacts in the same run
-    log_model_aliases: list[str] = field(default_factory=lambda: ["best", "latest"])
+    log_model_aliases: list[str] = field(default_factory=lambda: ["best"])  # step-<N> added automatically
+    upload_every: int = 2000  # min steps between uploads of an improved best/
+    keep_old_versions: bool = False  # False -> delete superseded model versions at the end of a run
 
 
 @dataclass

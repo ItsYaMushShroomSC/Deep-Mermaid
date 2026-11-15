@@ -44,7 +44,23 @@ Inspect the dataset (drops, per-type split counts, token lengths, samples):
 python scripts/inspect_data.py --config configs/baseline.yaml --samples 1
 ```
 
-To train without W&B, pass `train.log_with=tensorboard` or `train.log_with=none`. You can also set `WANDB_MODE=offline` and sync the runs later.
+## Training
+```bash
+python scripts/train.py --overfit 32          # sanity check first: should print OVERFIT PASS
+python scripts/train.py                       # full run: configs/baseline.yaml, 10k steps
+python scripts/train.py train.batch_size=32 train.lr=2e-4    # any config value can be overridden
+python scripts/train.py --resume outputs/baseline/<run>      # continue a run that stopped
+```
+- **Run length:** every run trains for the full `train.max_steps`; there's no early stopping. Val loss/perplexity is computed every `eval_every` steps, and `best/` keeps the checkpoint with the lowest val loss.
+- **Generation check:** every `gen_eval_every` steps, 200 fixed val examples are generated and scored (validity, type accuracy, BLEU, chrF, exact match) overall and per type.
+- **Encoder cache:** the frozen encoder's outputs for train/val are computed once and cached in `outputs/encoder_cache/`, which is about 30% faster per step. `train.cache_encoder=false` turns it off.
+- **Outputs:** `outputs/baseline/<run>/` holds `config.yaml`, `best/` (the weights PR 6 evaluates), and `last/` (the resume state).
+- **W&B:**
+  - The best model is uploaded as artifact `model-<run id>` at most every `wandb.upload_every` steps, plus once at the end. Older versions are deleted when the run finishes.
+  - If a run was killed before uploading, `python scripts/train.py --upload-only outputs/baseline/<run>` uploads `best/`.
+- **Without W&B:** pass `train.log_with=tensorboard` or `train.log_with=none`. You can also set `WANDB_MODE=offline` and sync the runs later.
+- **Multi-GPU:** `accelerate launch scripts/train.py ...` should work, but it's untested.
+- **On a Mac (MPS):** add `train.batch_size=4`. The output layer scores all ~152k vocabulary tokens for every target token, so batch 16 needs about 15 GB of GPU memory and swaps on an 18 GB Mac (batch 4 needs about 6.5 GB). bf16 doesn't take effect on MPS. Real training runs belong on the GPU.
 
 ## Config
 All settings live in [configs/baseline.yaml](configs/baseline.yaml). Any value can be overridden from the command line with dotted keys:
@@ -66,6 +82,7 @@ deep_mermaid/
   data/             dataset loading, preprocessing, collate     (PR 2)
   modeling/         encoder, decoder, seq2seq                   (PR 3)
   eval/             metrics, Mermaid syntax validation, LLM judge (PR 4)
+  training/         loop, val/generation eval, checkpoints, encoder cache (PR 5)
 scripts/            train / evaluate / inspect / judge entry points (PRs 2, 4, 5, 6)
 tools/              mermaid_validator (Node, pinned mermaid)    (PR 4)
 tests/              pytest suite

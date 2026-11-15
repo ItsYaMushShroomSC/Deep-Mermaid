@@ -11,7 +11,7 @@ Alignment rule: ``tgt_in[:, t]`` is the decoder input used to predict
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import TypedDict
+from typing import Optional, TypedDict
 
 import torch
 
@@ -33,6 +33,7 @@ class Batch:
     tgt_in: torch.LongTensor  # (B, T) [BOS] + code tokens, padded with pad id
     labels: torch.LongTensor  # (B, T) code tokens + [EOS], padded with IGNORE_INDEX
     diagram_type: list[str]  # (B,)
+    memory: Optional[torch.Tensor] = None  # (B, S, H) cached frozen-encoder states (PR 5); None -> run the encoder
 
     def to(self, device: torch.device | str, non_blocking: bool = False) -> "Batch":
         moved = {}
@@ -68,3 +69,5 @@ class Batch:
             raise ValueError("every example needs at least one source token")
         if not torch.all((self.labels != IGNORE_INDEX).sum(dim=1) > 0):
             raise ValueError("every example needs at least one target label")
+        if self.memory is not None and (self.memory.dim() != 3 or self.memory.shape[:2] != self.src_ids.shape):
+            raise ValueError(f"memory {tuple(self.memory.shape)} must be (B, S, H) matching src_ids {tuple(self.src_ids.shape)}")
