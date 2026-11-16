@@ -1,6 +1,6 @@
 # PR 6: Evaluate
 
-Branch: `baseline/06-evaluate`, stacked on `baseline/05-train` (PR 5, #15, not merged yet) · Depends on: PRs 4, 5, 5a · Roadmap: [00-roadmap.md](00-roadmap.md)
+Branch: `baseline/06-evaluate` · Depends on: PRs 4, 5, 5a (all merged) · Roadmap: [00-roadmap.md](00-roadmap.md)
 
 ## Goal
 `scripts/evaluate.py` turns a trained checkpoint into the **baseline numbers** that later experiments are compared against:
@@ -116,9 +116,6 @@ def run_judge(records, cfg, *, yes=False, pred_valid=None) -> Optional[dict]
 - `python scripts/evaluate.py --ckpt <overfit run>/best --split val` runs end to end on the Mac and writes both files. On the overfit checkpoint's own 32 training examples, exact match is about 100%, which shows the path from checkpoint to metrics is correct.
 - After the GPU training run: `python scripts/evaluate.py` produces the test-set numbers. They're recorded in the README and in the training run's W&B summary, and the judge runs in batch mode within the cost estimate.
 - The agreement sheet is exported. Labelling it is human work, tracked separately and not blocking the merge.
-
-## Stacking note
-This branch starts from `baseline/05-train`, so the plan PR targets that branch. Once #15 merges into `main`, GitHub retargets this PR to `main` automatically when the PR 5 branch is deleted; otherwise I'll retarget it by hand.
 
 ## Review checklist
 - [ ] OK with T=1.0, seed 0 and 1 sample as the reported setting, with `n_samples>1` averaged and greedy kept as a separate tagged run (decision 1)
