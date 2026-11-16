@@ -50,7 +50,8 @@ def main() -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     from deep_mermaid.data import build_datasets, load_tokenizer
-    from deep_mermaid.evaluation import evaluate, load_checkpoint, log_to_wandb, output_tag
+    from deep_mermaid.eval.mermaid_validity import ValidatorError
+    from deep_mermaid.evaluation import evaluate, eval_dir, load_checkpoint, log_to_wandb, output_tag, wandb_prefix
 
     device = pick_device()
     model, cfg, meta, ckpt_dir = load_checkpoint(args.ckpt, device=device)
@@ -62,17 +63,22 @@ def main() -> int:
 
     tokenizer = load_tokenizer(cfg.model)
     dataset = build_datasets(cfg, tokenizer)[split]
-    out_dir = ckpt_dir.parent / "eval" / f"{split}-{output_tag(cfg.generation, args.limit)}"
-    metrics = evaluate(model, cfg, dataset, tokenizer, out_dir=out_dir, meta={**meta, "path": str(ckpt_dir)},
-                       validate=not args.no_validate, judge=not args.no_judge, yes=args.yes,
-                       limit=args.limit, batch_size=args.batch_size, device=device)
+    out_dir = eval_dir(ckpt_dir, split, output_tag(cfg.generation, args.limit))
+    try:
+        metrics = evaluate(model, cfg, dataset, tokenizer, out_dir=out_dir, meta={**meta, "path": str(ckpt_dir)},
+                           validate=not args.no_validate, judge=not args.no_judge, yes=args.yes,
+                           limit=args.limit, batch_size=args.batch_size, device=device)
+    except ValidatorError as e:
+        print(f"\nMermaid validator unavailable: {e}\n"
+              "Install it (see README: Evaluation tools), or pass --no-validate to evaluate without validity.")
+        return 2
 
     if not args.no_wandb:
         records = [json.loads(line) for line in open(out_dir / "predictions.jsonl", encoding="utf-8")]
         jpath = out_dir / "judgments.json"
         judgments = json.loads(jpath.read_text()) if "judge" in metrics and jpath.exists() else None
         if log_to_wandb(metrics, records, cfg, meta, judgments=judgments):
-            print(f"logged {split}/* to the W&B summary of run {meta.get('run_id')}")
+            print(f"logged {wandb_prefix(metrics)}/* to the W&B summary of run {meta.get('run_id')}")
     return 0
 
 

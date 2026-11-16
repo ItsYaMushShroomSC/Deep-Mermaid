@@ -48,7 +48,8 @@ def export_sheet(records: list[dict], per_type: int = 7, seed: int = 0) -> list[
 def read_sheet(path: str | Path) -> tuple[dict[str, dict[str, int]], int]:
     """({id: {field: score}} for fully scored rows, number of incomplete rows skipped)."""
     scored, skipped = {}, 0
-    with open(path, newline="", encoding="utf-8") as f:
+    # utf-8-sig: Excel prefixes saved CSVs with a byte-order mark, which would rename the "id" column.
+    with open(path, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
             try:
                 vals = {fld: int(row[fld]) for fld in SCORE_FIELDS}
@@ -81,7 +82,7 @@ def score(judge: dict[str, dict[str, int]], sheets: list[dict[str, dict[str, int
             res[f"judge_vs_rater{i + 1}"] = agreement([judge[k][f] for k in ids], [sheet[k][f] for k in ids])
         if len(sheets) >= 2:
             ids = sorted(set.intersection(*(set(s) for s in sheets)) & set(judge))
-            mean = [round(sum(s[k][f] for s in sheets) / len(sheets)) for k in ids]
+            mean = [sum(s[k][f] for s in sheets) / len(sheets) for k in ids]  # unrounded: no tie-rounding bias
             res["judge_vs_mean"] = agreement([judge[k][f] for k in ids], mean)
             ids2 = sorted(set(sheets[0]) & set(sheets[1]))
             res["rater1_vs_rater2"] = agreement([sheets[0][k][f] for k in ids2], [sheets[1][k][f] for k in ids2])

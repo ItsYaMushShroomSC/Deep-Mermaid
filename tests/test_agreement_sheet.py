@@ -62,3 +62,25 @@ def test_judge_scores_use_sample_zero():
           {"id": "a", "sample": 1, "scores": {f: 5 for f in SCORE_FIELDS}},
           {"id": "b", "sample": 0, "scores": None}]
     assert judge_scores(js) == {"a": {f: 2 for f in SCORE_FIELDS}}
+
+
+def test_read_sheet_handles_excel_bom(tmp_path):
+    rows = export_sheet(recs(), per_type=1)
+    for r in rows:
+        r.update({f: "4" for f in SCORE_FIELDS})
+    p = tmp_path / "excel.csv"
+    with open(p, "w", newline="", encoding="utf-8-sig") as f:      # what Excel writes
+        w = csv.DictWriter(f, fieldnames=SHEET_COLUMNS)
+        w.writeheader()
+        w.writerows(rows)
+    scored, skipped = read_sheet(p)
+    assert len(scored) == len(rows) and skipped == 0 and set(scored) == {r["id"] for r in rows}
+
+
+def test_judge_vs_mean_uses_unrounded_mean():
+    ids = ["a", "b", "c", "d"]
+    judge = {i: {f: v for f in SCORE_FIELDS} for i, v in zip(ids, [2, 3, 4, 5])}
+    r1 = {i: {f: v for f in SCORE_FIELDS} for i, v in zip(ids, [2, 3, 4, 5])}
+    r2 = {i: {f: v for f in SCORE_FIELDS} for i, v in zip(ids, [3, 4, 5, 4])}
+    res = score(judge, [r1, r2])
+    assert res["overall"]["judge_vs_mean"] == agreement([2, 3, 4, 5], [2.5, 3.5, 4.5, 4.5])

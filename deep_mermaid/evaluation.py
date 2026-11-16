@@ -60,6 +60,18 @@ def load_checkpoint(ref: Optional[str | Path] = None, *, device=None, output_dir
     return model, cfg, meta, ckpt_dir
 
 
+# The reported baseline setting (plan decision 1): T=1.0, seed 0, 1 sample, full split. Only this
+# setting writes plain "<split>/..." keys to the W&B summary; anything else goes under "<split>@<tag>/...".
+REPORTED_TAG = "t1.0-s0"
+
+
+def eval_dir(ckpt_dir: str | Path, split: str, tag: str) -> Path:
+    """<run dir>/eval/<split>-<tag> for a best/ folder, else <ckpt dir>/eval/... (e.g. a downloaded artifact)."""
+    ckpt_dir = Path(ckpt_dir)
+    base = ckpt_dir.parent if ckpt_dir.name == "best" else ckpt_dir
+    return base / "eval" / f"{split}-{tag}"
+
+
 def output_tag(gen_cfg: GenerationConfig, limit: Optional[int] = None) -> str:
     """Folder tag for a decoding setup, e.g. "t1.0-s0", "t0.0-s0", "t1.0-s0-n3-limit50"."""
     tag = f"t{float(gen_cfg.temperature)}-s{gen_cfg.seed}"
@@ -185,7 +197,7 @@ def evaluate(model, cfg: Config, dataset, tokenizer, *, out_dir: str | Path, met
                                           pred_valid=pred_valid[chunk] if pred_valid else None,
                                           ref_valid=ref_valid if cfg.eval.report_reference_validity else None))
     metrics = {
-        "split": dataset.split, "n": n, "checkpoint": meta or {},
+        "split": dataset.split, "tag": output_tag(cfg.generation, limit), "n": n, "checkpoint": meta or {},
         "generation": config_to_dict(cfg.generation), "limit": limit,
         "loss": loss["loss"], "ppl": loss["ppl"],
         "metrics": mean_metrics(per_sample),
@@ -199,10 +211,12 @@ def evaluate(model, cfg: Config, dataset, tokenizer, *, out_dir: str | Path, met
     out(f"\n{dataset.split}: loss {loss['loss']:.4f}  ppl {loss['ppl']:.2f}  ({n} examples)")
     out(format_table(metrics["metrics"]))
 
+    judged = False
     if judge:
         run = run_judge(records, cfg.eval.judge, yes=yes, pred_valid=pred_valid, judge=judge_impl, out=out)
         metrics["judge_status"] = run.status
         if run.status == "ok":
+            judged = True
             metrics["judge"] = {**run.summary, "model": cfg.eval.judge.model, "effort": cfg.eval.judge.effort,
                                 "cost_usd": run.cost_usd}
             with open(out_dir / "judgments.json", "w", encoding="utf-8") as f:
@@ -215,6 +229,9 @@ def evaluate(model, cfg: Config, dataset, tokenizer, *, out_dir: str | Path, met
             out(f"\nLLM judge skipped ({run.status}): {run.message}\n"
                 f"  Add it later: python scripts/judge.py --predictions {out_dir / 'predictions.jsonl'}")
 
+    if not judged and (out_dir / "judgments.json").exists():
+        (out_dir / "judgments.json").unlink()  # from an earlier run: would not match these predictions
+
     with open(out_dir / "metrics.json", "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
     out(f"\nwrote {out_dir / 'predictions.jsonl'} and {out_dir / 'metrics.json'}")
@@ -223,9 +240,15 @@ def evaluate(model, cfg: Config, dataset, tokenizer, *, out_dir: str | Path, met
 
 # -------------------------------------------------------------- W&B
 
+def wandb_prefix(metrics: dict) -> str:
+    """"test" for the reported setting, else e.g. "test@t0.0-s0" / "test@t1.0-s0-limit50"."""
+    tag = metrics.get("tag", REPORTED_TAG)
+    return metrics["split"] if tag == REPORTED_TAG else f"{metrics['split']}@{tag}"
+
+
 def summary_keys(metrics: dict) -> dict:
-    """Flat {"<split>/...": number} for the W&B run summary."""
-    p = metrics["split"]
+    """Flat {"<prefix>/...": number} for the W&B run summary (prefix: see wandb_prefix)."""
+    p = wandb_prefix(metrics)
     out = {f"{p}/loss": metrics["loss"], f"{p}/ppl": metrics["ppl"], f"{p}/n": metrics["n"]}
     m = metrics["metrics"]
     out.update({f"{p}/{k}": v for k, v in m["overall"].items() if isinstance(v, (int, float))})
@@ -271,7 +294,7 @@ def log_to_wandb(metrics: dict, records: list[dict], cfg: Config, meta: dict, *,
         cols = ["type", "sample", "prompt", "reference", "prediction", "valid", "judge_overall"]
         rows = [[r["diagram_type"], r["sample"], r["text"], r["ref"], r["pred"], r.get("valid"),
                  overall.get((r["id"], r["sample"]))] for r in records]
-        run.log({f"{metrics['split']}/predictions": wandb.Table(columns=cols, data=rows)})
+        run.log({f"{wandb_prefix(metrics)}/predictions": wandb.Table(columns=cols, data=rows)})
     finally:
         if own:
             run.finish()

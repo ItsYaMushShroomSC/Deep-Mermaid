@@ -268,3 +268,51 @@ def test_log_to_wandb_resumes_the_training_run_or_skips(setup, tmp_path):
     assert log_to_wandb(metrics, [], cfg, {"run_id": "abc"}, init=fake_init)
     assert seen["id"] == "abc" and seen["resume"] == "allow" and seen["project"] == cfg.wandb.project
     assert seen["run"].finished and seen["run"].summary["test/bleu"] == 1.0
+
+
+# ---------------------------------------------------------------- review fixes
+
+def test_only_the_reported_setting_writes_plain_wandb_keys(setup, tmp_path):
+    from deep_mermaid.evaluation import wandb_prefix
+
+    cfg, tok, ds = setup
+    run = SimpleNamespace(summary={}, logged=[])
+    run.log = lambda d: run.logged.append(d)
+    reported = evaluate(make_tiny_model(), cfg, ds["val"], tok, out_dir=tmp_path / "a", validate=False,
+                        judge=False, device="cpu", out=lambda s: None)
+    assert reported["tag"] == "t1.0-s0" and wandb_prefix(reported) == "val"
+    cfg.generation.temperature = 0.0
+    greedy = evaluate(make_tiny_model(), cfg, ds["val"], tok, out_dir=tmp_path / "b", validate=False,
+                      judge=False, device="cpu", out=lambda s: None)
+    limited = evaluate(make_tiny_model(), cfg, ds["train"], tok, out_dir=tmp_path / "c", validate=False,
+                       judge=False, limit=10, device="cpu", out=lambda s: None)
+    for m in (reported, greedy, limited):
+        log_to_wandb(m, [], cfg, {"run_id": "r"}, run=run)
+    assert run.summary["val/loss"] == reported["loss"]                      # not overwritten by greedy
+    assert run.summary["val@t0.0-s0/loss"] == greedy["loss"]
+    assert run.summary["train@t0.0-s0-limit10/loss"] == limited["loss"]
+    assert [list(d)[0] for d in run.logged] == ["val/predictions", "val@t0.0-s0/predictions",
+                                                 "train@t0.0-s0-limit10/predictions"]
+
+
+def test_eval_dir_is_per_checkpoint():
+    from pathlib import Path
+
+    from deep_mermaid.evaluation import eval_dir
+
+    assert eval_dir(Path("outputs/baseline/run-a/best"), "test", "t1.0-s0") == \
+        Path("outputs/baseline/run-a/eval/test-t1.0-s0")
+    a = eval_dir(Path("outputs/artifacts/team_dm_model-abc_best"), "test", "t1.0-s0")
+    b = eval_dir(Path("outputs/artifacts/team_dm_model-xyz_best"), "test", "t1.0-s0")
+    assert a != b and a.parent.parent.name == "team_dm_model-abc_best"
+
+
+def test_stale_judgments_are_removed_when_not_rejudged(setup, tmp_path):
+    cfg, tok, ds = setup
+    out = tmp_path / "ev"
+    evaluate(make_tiny_model(), cfg, ds["val"], tok, out_dir=out, validate=False, judge=True,
+             judge_impl=FakeJudge(), device="cpu", out=lambda s: None)
+    assert (out / "judgments.json").exists()
+    evaluate(make_tiny_model(seed=5), cfg, ds["val"], tok, out_dir=out, validate=False, judge=False,
+             device="cpu", out=lambda s: None)
+    assert not (out / "judgments.json").exists()
