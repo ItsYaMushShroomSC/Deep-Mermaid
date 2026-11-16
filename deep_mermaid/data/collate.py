@@ -30,5 +30,12 @@ class Collator:
             tgt_in[b, : len(tgt) + 1] = torch.tensor([self.s.bos_id, *tgt], dtype=torch.long)
             labels[b, : len(tgt) + 1] = torch.tensor([*tgt, self.s.eos_id], dtype=torch.long)
 
+        memory = None
+        if "memory" in items[0]:  # cached encoder states (PR 5): pad (S_i, H) -> (B, S, H) with zeros
+            H = items[0]["memory"].shape[-1]
+            memory = torch.zeros((B, S, H), dtype=items[0]["memory"].dtype)
+            for b, it in enumerate(items):
+                memory[b, : it["memory"].shape[0]] = it["memory"]
+
         return Batch(src_ids=src_ids, src_mask=src_mask, tgt_in=tgt_in, labels=labels,
-                     diagram_type=[it["diagram_type"] for it in items])
+                     diagram_type=[it["diagram_type"] for it in items], memory=memory)

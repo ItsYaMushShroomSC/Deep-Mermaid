@@ -39,7 +39,10 @@ class MermaidSeq2Seq(nn.Module):
         return self.bridge(self.encoder(src_ids, src_mask))
 
     def forward(self, batch: Batch, return_logits: bool = False) -> Seq2SeqOutput:
-        memory = self.encode(batch.src_ids, batch.src_mask)
+        if batch.memory is not None:  # cached frozen-encoder states (PR 5): skip the encoder
+            memory = self.bridge(batch.memory.float())
+        else:
+            memory = self.encode(batch.src_ids, batch.src_mask)
         hidden = self.decoder(batch.tgt_in, memory, batch.src_mask)
         # Project to the vocab only at real target positions: same loss, far
         # less memory than (B, T, V) logits over mostly-padding rows.
