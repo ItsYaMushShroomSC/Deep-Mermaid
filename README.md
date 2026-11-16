@@ -62,6 +62,51 @@ python scripts/train.py --resume outputs/baseline/<run>      # continue a run th
 - **Multi-GPU:** `accelerate launch scripts/train.py ...` should work, but it's untested.
 - **On a Mac (MPS):** add `train.batch_size=4`. The output layer scores all ~152k vocabulary tokens for every target token, so batch 16 needs about 15 GB of GPU memory and swaps on an 18 GB Mac (batch 4 needs about 6.5 GB). bf16 doesn't take effect on MPS. Real training runs belong on the GPU.
 
+## Evaluation
+```bash
+python scripts/evaluate.py                                  # newest outputs/baseline/*/best on the test split
+python scripts/evaluate.py --ckpt outputs/baseline/<run>/best
+python scripts/evaluate.py --ckpt <entity>/deep-mermaid/model-<run_id>:best   # a W&B model artifact
+python scripts/evaluate.py generation.temperature=0         # greedy (saved in its own folder)
+python scripts/evaluate.py --limit 50 --no-judge --no-wandb # quick check
+```
+- **What it does:** generates for every example in the split (T=1.0, seed 0, KV cache) and reports the following, overall and per diagram type:
+  - test loss/perplexity
+  - syntax validity (and reference validity, the ceiling)
+  - type accuracy, with a confusion table
+  - BLEU, chrF and exact match
+  - the LLM judge's four 1–5 scores
+- **Outputs:** written to `<run>/eval/<split>-<tag>/`: `predictions.jsonl`, `metrics.json` and `judgments.json`. The tag encodes the decoding setup, e.g. `t1.0-s0`.
+- **Requirements:**
+  - The Node validator (see Evaluation tools). It's required here; `--no-validate` skips it explicitly.
+  - The LLM judge runs behind its cost guard. Without Anthropic credentials it's skipped with a warning; add it later with `python scripts/judge.py --predictions <eval dir>/predictions.jsonl`.
+- **W&B:** results go into the **training run's W&B summary** as `test/*` keys, plus a `test/predictions` table. `--no-wandb` skips this.
+- **Multiple samples:** `generation.n_samples=k` averages metrics over k samples per prompt and records the spread.
+
+**Checking the judge against humans:**
+```bash
+python scripts/agreement.py export --predictions <eval dir>/predictions.jsonl --out agreement_sheet.csv
+# each rater fills completeness / relations / type_fit / overall (1-5) in their own copy, then:
+python scripts/agreement.py score --judgments <eval dir>/judgments.json --sheet rater1.csv --sheet rater2.csv
+```
+If the judge's `overall` agreement is poor (Spearman < 0.5 or within-1 < 80%), switch `eval.judge.model` to `claude-sonnet-5-5` and re-check.
+
+## Baseline results
+_To be filled in from the GPU-trained baseline:_ `python scripts/evaluate.py --ckpt <best>` on the test split (934 examples), T=1.0, seed 0.
+
+| Type | n | Validity | Type acc | BLEU | chrF | EM | Judge overall (1–5) |
+|---|---|---|---|---|---|---|---|
+| flowchart | 530 | | | | | | |
+| sequenceDiagram | 130 | | | | | | |
+| classDiagram | 85 | | | | | | |
+| erDiagram | 68 | | | | | | |
+| gantt | 57 | | | | | | |
+| stateDiagram | 50 | | | | | | |
+| mindmap | 14 | | | | | | |
+| **overall** | **934** | | | | | | |
+
+Test loss / perplexity: _tbd_ · Checkpoint: _tbd_ (W&B run, step, val loss)
+
 ## Config
 All settings live in [configs/baseline.yaml](configs/baseline.yaml). Any value can be overridden from the command line with dotted keys:
 
@@ -83,7 +128,8 @@ deep_mermaid/
   modeling/         encoder, decoder, seq2seq                   (PR 3)
   eval/             metrics, Mermaid syntax validation, LLM judge (PR 4)
   training/         loop, val/generation eval, checkpoints, encoder cache (PR 5)
-scripts/            train / evaluate / inspect / judge entry points (PRs 2, 4, 5, 6)
+  evaluation.py     final test-set evaluation (PR 6)
+scripts/            train / evaluate / agreement / inspect / judge entry points (PRs 2, 4, 5, 6)
 tools/              mermaid_validator (Node, pinned mermaid)    (PR 4)
 tests/              pytest suite
 docs/plans/         roadmap and per-PR plans

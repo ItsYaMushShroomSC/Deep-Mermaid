@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from deep_mermaid.config import load_config  # noqa: E402
 from deep_mermaid.eval.judge import (  # noqa: E402
-    ClaudeJudge, JudgeRecord, fmt_usd, format_summary, judgment_to_dict, summarize,
+    JudgeRecord, fmt_usd, format_summary, judgment_to_dict, run_judge,
 )
 from deep_mermaid.eval.mermaid_validity import ValidatorError, validate_mermaid  # noqa: E402
 
@@ -94,29 +94,6 @@ def main() -> int:
         print("no records to judge")
         return 1
 
-    import anthropic
-
-    judge = ClaudeJudge(jcfg)
-    try:
-        est = judge.estimate_cost(records, rejudge_errors=args.rejudge_errors)
-    except anthropic.AuthenticationError:
-        print("Anthropic rejected the credentials (401). Check ANTHROPIC_API_KEY or run `ant auth login`.")
-        return 3
-    except TypeError as e:  # the SDK raises TypeError when it finds no credentials at all
-        if "authentication" not in str(e).lower():
-            raise
-        print("No Anthropic credentials found. Set ANTHROPIC_API_KEY (or run `ant auth login`) and retry.")
-        return 3
-    print(est.describe())
-    over_limit = est.high_usd is None or est.high_usd > jcfg.max_cost_usd
-    if est.n_to_send > jcfg.confirm_above and over_limit and not args.yes:
-        limit = "unknown" if est.high_usd is None else fmt_usd(est.high_usd)
-        print(f"\nProjected cost {limit} is above eval.judge.max_cost_usd=${jcfg.max_cost_usd:.2f}. "
-              "Re-run with --yes to go ahead, or use --limit for a dry run.")
-        return 2
-
-    judgments = judge.judge(records, rejudge_errors=args.rejudge_errors)
-
     pred_valid = None
     if not args.no_validate:
         try:
@@ -124,7 +101,11 @@ def main() -> int:
         except ValidatorError as e:
             print(f"(skipping the valid-only view: {e})")
 
-    summary = summarize(judgments, records, pred_valid)
+    run = run_judge(records, jcfg, yes=args.yes, rejudge_errors=args.rejudge_errors, pred_valid=pred_valid)
+    if run.status != "ok":
+        print(("\n" if run.status == "over_budget" else "") + run.message)
+        return {"no_credentials": 3, "over_budget": 2}.get(run.status, 1)
+    judgments, summary = run.judgments, run.summary
     print()
     print(format_summary(summary, "Judge scores, all predictions (1-5)"))
     if "valid_only" in summary:
@@ -137,10 +118,9 @@ def main() -> int:
             errors[j.error] = errors.get(j.error, 0) + 1
     if errors:
         print(f"\nFailed judgments (excluded from means): {errors}")
-    u = judge.usage_this_run
-    cost = judge.actual_cost_usd()
+    u = run.usage or {"input_tokens": 0, "output_tokens": 0}
     print(f"\nThis run: {u['input_tokens']} input + {u['output_tokens']} output tokens"
-          + (f" = {fmt_usd(cost)}" if cost is not None else ""))
+          + (f" = {fmt_usd(run.cost_usd)}" if run.cost_usd is not None else ""))
     sent = sum(not j.cached and j.model != "local" for j in judgments)
     if sent:
         print(f"  per judgment sent: {u['input_tokens'] / sent:.0f} input, {u['output_tokens'] / sent:.0f} output tokens")

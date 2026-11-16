@@ -463,3 +463,71 @@ def judgment_to_dict(j: Judgment) -> dict:
     d = asdict(j)
     d["scores"] = j.scores.model_dump() if j.scores is not None else None
     return d
+
+
+# ----------------------------------------------------------------------- one cost-guarded run
+
+@dataclass
+class JudgeRun:
+    """Result of run_judge(). status: "ok", "no_credentials", "over_budget" or "empty"."""
+
+    status: str
+    message: str = ""
+    estimate: Optional[CostEstimate] = None
+    judgments: list[Judgment] = field(default_factory=list)
+    summary: Optional[dict] = None
+    usage: dict = field(default_factory=dict)
+    cost_usd: Optional[float] = None
+
+
+def run_judge(records: list[JudgeRecord], cfg: JudgeConfig, *, yes: bool = False,
+              rejudge_errors: bool = False, pred_valid: Optional[list[bool]] = None,
+              judge: Optional[Judge] = None, out: Callable[[str], None] = print) -> JudgeRun:
+    """Estimate cost, stop if it's over budget (unless ``yes``), judge, summarize.
+
+    Shared by scripts/judge.py and scripts/evaluate.py. Never raises for missing
+    credentials: returns status "no_credentials" so callers can carry on without
+    judge scores. ``judge`` is injectable for tests (a Judge without
+    estimate_cost skips the cost guard).
+    """
+    if not records:
+        return JudgeRun("empty", "no records to judge")
+    try:
+        import anthropic
+
+        auth_errors: tuple = (anthropic.AuthenticationError,)
+    except ImportError:  # pragma: no cover - anthropic is in requirements.txt
+        auth_errors = ()
+
+    def no_creds(e: Exception) -> JudgeRun:
+        msg = ("Anthropic rejected the credentials (401). Check ANTHROPIC_API_KEY or run `ant auth login`."
+               if auth_errors and isinstance(e, auth_errors) else
+               "No Anthropic credentials found. Set ANTHROPIC_API_KEY (or run `ant auth login`) and retry.")
+        return JudgeRun("no_credentials", msg)
+
+    est = None
+    try:
+        judge = judge if judge is not None else ClaudeJudge(cfg)
+        if hasattr(judge, "estimate_cost"):
+            est = judge.estimate_cost(records, rejudge_errors=rejudge_errors)
+    except auth_errors as e:
+        return no_creds(e)
+    except TypeError as e:  # the SDK raises TypeError when it finds no credentials at all
+        if "authentication" not in str(e).lower() and "api_key" not in str(e).lower():
+            raise
+        return no_creds(e)
+
+    if est is not None:
+        out(est.describe())
+        over_limit = est.high_usd is None or est.high_usd > cfg.max_cost_usd
+        if est.n_to_send > cfg.confirm_above and over_limit and not yes:
+            limit = "unknown" if est.high_usd is None else fmt_usd(est.high_usd)
+            return JudgeRun("over_budget", f"Projected cost {limit} is above eval.judge.max_cost_usd="
+                            f"${cfg.max_cost_usd:.2f}. Re-run with --yes to go ahead, or use --limit for a dry run.",
+                            estimate=est)
+
+    judgments = judge.judge(records, rejudge_errors=rejudge_errors)
+    summary = summarize(judgments, records, pred_valid)
+    usage = dict(getattr(judge, "usage_this_run", {}) or {})
+    cost = judge.actual_cost_usd() if hasattr(judge, "actual_cost_usd") else None
+    return JudgeRun("ok", estimate=est, judgments=judgments, summary=summary, usage=usage, cost_usd=cost)

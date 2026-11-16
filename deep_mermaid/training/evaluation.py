@@ -60,6 +60,22 @@ def pick_gen_subset(examples: list[dict], n: int, seed: int) -> list[int]:
 
 
 @torch.no_grad()
+def generate_texts(model, dataset, idx: list[int], tokenizer, *, temperature: float, top_p: Optional[float],
+                   max_new_tokens: int, generator: torch.Generator, device,
+                   batch_size: int = GEN_BATCH_SIZE) -> list[str]:
+    """Decode predictions for ``dataset[idx]`` (in order), normalized like the references."""
+    collate = Collator(dataset.specials)
+    preds = []
+    for start in range(0, len(idx), batch_size):
+        items = [{k: v for k, v in dataset[i].items() if k != "memory"} for i in idx[start:start + batch_size]]
+        batch = collate(items).to(device)
+        ids = model.generate(batch.src_ids, batch.src_mask, temperature=temperature, top_p=top_p,
+                             max_new_tokens=max_new_tokens, generator=generator)
+        preds += [normalize_code(tokenizer.decode(row, skip_special_tokens=True)) for row in ids]
+    return preds
+
+
+@torch.no_grad()
 def gen_eval(model, dataset, idx: list[int], tokenizer, gen_cfg: GenerationConfig, *,
              temperature: Optional[float] = None, max_new_tokens: Optional[int] = None,
              validator_dir: str = DEFAULT_VALIDATOR_DIR, device=None) -> tuple[dict, list[dict]]:
@@ -73,16 +89,9 @@ def gen_eval(model, dataset, idx: list[int], tokenizer, gen_cfg: GenerationConfi
     if max_new_tokens is None:  # longest reference in the subset + 16, capped by the config
         longest = max(len(dataset[i]["tgt_ids"]) for i in idx)
         max_new_tokens = min(gen_cfg.max_new_tokens, longest + 16)
-    collate = Collator(dataset.specials)
     gen = torch.Generator().manual_seed(gen_cfg.seed)  # CPU generator: same samples on any device
-
-    preds = []
-    for start in range(0, len(idx), GEN_BATCH_SIZE):
-        items = [{k: v for k, v in dataset[i].items() if k != "memory"} for i in idx[start:start + GEN_BATCH_SIZE]]
-        batch = collate(items).to(device)
-        ids = model.generate(batch.src_ids, batch.src_mask, temperature=temperature, top_p=gen_cfg.top_p,
-                             max_new_tokens=max_new_tokens, generator=gen)
-        preds += [normalize_code(tokenizer.decode(row, skip_special_tokens=True)) for row in ids]
+    preds = generate_texts(model, dataset, idx, tokenizer, temperature=temperature, top_p=gen_cfg.top_p,
+                           max_new_tokens=max_new_tokens, generator=gen, device=device)
 
     examples = [dataset.examples[i] for i in idx]
     refs = [ex["code"] for ex in examples]
