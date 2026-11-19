@@ -31,4 +31,4 @@ python scripts/wandb_eval.py log-judge --run deep-mermer/deep-mermaid/<run_id> \
     --predictions predictions.jsonl --judgments judgments.json
 ```
 
-These judge scores aren't on W&B yet. Team members can't update another member's run, so the `log-judge` command above has to be run by the run's owner.
+These judge scores were added to the run on 2026-11-19 with `log-judge`. They're the `test/judge/*` summary keys, plus the `judge_overall` column in `test/predictions` (table version `v1`). `log-judge` needs permission to update the run.

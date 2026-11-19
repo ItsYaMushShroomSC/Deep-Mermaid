@@ -113,7 +113,7 @@ If the judge's `overall` agreement is poor (Spearman < 0.5 or within-1 < 80%), s
   - **Other judge scores (all predictions):** completeness 2.79, relations 2.62, type fit 4.51.
   - **Valid predictions only (790):** overall 2.62.
   - **Per-example results:** the predictions and every judgment, with the judge's reasons, are in [results/baseline-v1/test/](results/baseline-v1/test/). That folder's README explains how to reproduce them with `scripts/wandb_eval.py` and `scripts/judge.py`.
-  - **The judge scores aren't in the W&B run yet.** Writing them needs the run owner's permission: `python scripts/wandb_eval.py log-judge ...`.
+  - **On W&B:** the judge scores are in the run's summary as `test/judge/*`, and the `test/predictions` table now has a `judge_overall` column. Both were added with `scripts/wandb_eval.py log-judge`.
 
 **Reading the numbers:**
 - The model almost always picks the right diagram type, but the content is often wrong. Relations are weakest: 1.58 for class diagrams and 1.90 for ER, on the 1–5 scale.
