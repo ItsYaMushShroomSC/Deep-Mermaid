@@ -92,20 +92,32 @@ python scripts/agreement.py score --judgments <eval dir>/judgments.json --sheet 
 If the judge's `overall` agreement is poor (Spearman < 0.5 or within-1 < 80%), switch `eval.judge.model` to `claude-sonnet-5-5` and re-check.
 
 ## Baseline results
-_To be filled in from the GPU-trained baseline:_ `python scripts/evaluate.py --ckpt <best>` on the test split (934 examples), T=1.0, seed 0.
+`baseline-v1` on the test split (934 examples), T=1.0, seed 0, 1 sample. Every reference is valid Mermaid (cleaned dataset), so reference validity is 100% for every type.
 
 | Type | n | Validity | Type acc | BLEU | chrF | EM | Judge overall (1–5) |
 |---|---|---|---|---|---|---|---|
-| flowchart | 530 | | | | | | |
-| sequenceDiagram | 130 | | | | | | |
-| classDiagram | 85 | | | | | | |
-| erDiagram | 68 | | | | | | |
-| gantt | 57 | | | | | | |
-| stateDiagram | 50 | | | | | | |
-| mindmap | 14 | | | | | | |
-| **overall** | **934** | | | | | | |
+| flowchart | 530 | 84.9% | 100.0% | 67.1 | 68.3 | 8.3% | 2.71 |
+| sequenceDiagram | 130 | 91.5% | 99.2% | 50.0 | 69.4 | 0.0% | 2.26* |
+| classDiagram | 85 | 75.3% | 98.8% | 59.4 | 70.2 | 0.0% | 1.69 |
+| erDiagram | 68 | 69.1% | 100.0% | 56.9 | 68.1 | 0.0% | 1.96 |
+| gantt | 57 | 93.0% | 100.0% | 71.0 | 82.2 | 1.8% | 2.82 |
+| stateDiagram | 50 | 96.0% | 100.0% | 49.1 | 64.2 | 0.0% | 2.06 |
+| mindmap | 14 | 71.4% | 100.0% | 19.5 | 46.6 | 0.0% | 1.71 |
+| **overall** | **934** | **84.7%** | **99.8%** | **61.8** | **69.2** | **4.8%** | **2.46*** |
 
-Test loss / perplexity: _tbd_ · Checkpoint: _tbd_ (W&B run, step, val loss)
+\* One sequence-diagram judgment returned unparseable output and is excluded, so the judge means are over 933 predictions.
+
+- **Test loss / perplexity:** 0.772 / 2.16
+- **Checkpoint:** W&B artifact `deep-mermer/deep-mermaid/model-mermaid-gpu-smoke-2026-11-16-05-27-15-193-23ek1b-algo-1:best`. That's step 6,500 of 10,000, with val loss 0.698.
+- **Judge:** Claude Haiku 5.5, medium effort, batch mode, prompt `v1`. It scored the exact predictions logged to the run's `test/predictions` W&B table, for $0.11 total.
+  - **Other judge scores (all predictions):** completeness 2.79, relations 2.62, type fit 4.51.
+  - **Valid predictions only (790):** overall 2.62.
+  - **The judge scores aren't in the W&B run yet;** writing them needs the run owner's permission. To reproduce, save that table as `predictions.jsonl` and run `python scripts/judge.py --predictions predictions.jsonl`.
+
+**Reading the numbers:**
+- The model almost always picks the right diagram type, but the content is often wrong. Relations are weakest: 1.58 for class diagrams and 1.90 for ER, on the 1–5 scale.
+- Overlap metrics overstate quality. A common failure is garbled words ("Litity Assessment", "Car Rental Rental Rental Rental Service"). These still share most characters with the reference, so they score well on BLEU and chrF but low with the judge.
+- Sampling at T=1.0 likely contributes to the garbling. A greedy run (`generation.temperature=0`) would show how much.
 
 ## Config
 All settings live in [configs/baseline.yaml](configs/baseline.yaml). Any value can be overridden from the command line with dotted keys:
