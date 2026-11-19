@@ -112,7 +112,8 @@ If the judge's `overall` agreement is poor (Spearman < 0.5 or within-1 < 80%), s
 - **Judge:** Claude Haiku 5.5, medium effort, batch mode, prompt `v1`. It scored the exact predictions logged to the run's `test/predictions` W&B table, for $0.11 total.
   - **Other judge scores (all predictions):** completeness 2.79, relations 2.62, type fit 4.51.
   - **Valid predictions only (790):** overall 2.62.
-  - **The judge scores aren't in the W&B run yet;** writing them needs the run owner's permission. To reproduce, save that table as `predictions.jsonl` and run `python scripts/judge.py --predictions predictions.jsonl`.
+  - **Per-example results:** the predictions and every judgment, with the judge's reasons, are in [results/baseline-v1/test/](results/baseline-v1/test/). That folder's README explains how to reproduce them with `scripts/wandb_eval.py` and `scripts/judge.py`.
+  - **The judge scores aren't in the W&B run yet.** Writing them needs the run owner's permission: `python scripts/wandb_eval.py log-judge ...`.
 
 **Reading the numbers:**
 - The model almost always picks the right diagram type, but the content is often wrong. Relations are weakest: 1.58 for class diagrams and 1.90 for ER, on the 1–5 scale.
@@ -141,8 +142,9 @@ deep_mermaid/
   eval/             metrics, Mermaid syntax validation, LLM judge (PR 4)
   training/         loop, val/generation eval, checkpoints, encoder cache (PR 5)
   evaluation.py     final test-set evaluation (PR 6)
-scripts/            train / evaluate / agreement / inspect / judge entry points (PRs 2, 4, 5, 6)
+scripts/            train / evaluate / agreement / inspect / judge / wandb_eval entry points (PRs 2, 4, 5, 6)
 tools/              mermaid_validator (Node, pinned mermaid)    (PR 4)
+results/            committed eval outputs, e.g. baseline-v1 test predictions + judgments
 tests/              pytest suite
 docs/plans/         roadmap and per-PR plans
 ```
