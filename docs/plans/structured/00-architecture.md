@@ -33,11 +33,20 @@ The graph is a **discrete bottleneck**: the renderer sees only G (plus τ), not 
 
 ## 3. Graph schema (unified)
 
+**Decided:** one shared schema for every type, plus a small **per-type vocabulary**. There is no separate schema per type.
+
 ```python
 Entity:   kind, label: str, attrs: dict          # slot is the identity; Mermaid IDs are not predicted
 Relation: src, tgt, kind, label: str | None, attrs: dict
 Graph:    diagram_type, attrs (e.g. direction), entities, relations
 ```
+
+**Per-type vocabulary** (the label sets for the classifier heads):
+- **Built from data:** `scripts/build_graph_vocab.py` runs the extractor on the training split and collects every entity kind, relation kind and shape per type. Values seen fewer than 5 times map to `other`.
+- **Stored in git:** `deep_mermaid/graph/vocab.yaml`. The file records the dataset revision it was built from, and changes go through PR review.
+- **Copied into every checkpoint** (`best/graph_vocab.yaml`), so a head index keeps its meaning even if the repo file changes later.
+- **Model:** the heads cover the union of all types' vocabularies, masked to the kinds valid for the current diagram type.
+- **New type:** add one extractor function and one vocab entry.
 
 | | flowchart | mindmap |
 |---|---|---|
@@ -52,11 +61,50 @@ Graph:    diagram_type, attrs (e.g. direction), entities, relations
 
 ## 4. Ground-truth graph extraction (new tooling, do first)
 
-- **Use Mermaid's own parser**, not regexes: add `tools/mermaid_validator/extract.mjs`, which parses each diagram and dumps the diagram DB (flowchart: `getVertices()`, `getEdges()`, `getSubGraphs()`, `getDirection()`; mindmap: the node tree). Same pinned Mermaid 12.3 + jsdom as the validator.
-- Python side: `deep_mermaid/graph/{schema.py, extract.py, render.py, metrics.py}`.
+**Decided: Mermaid's own parser, not regexes and not LLM labeling.**
+- **Why:** the graph is fully written in the code, so a deterministic parse is exact, free and reproducible.
+- **Same tool at eval:** the identical extractor runs on model outputs for graph metrics.
+- **Why not regex:** it breaks on chained edges (`A-->B-->C`), `&`, quoted labels and inline shapes.
+- **Why not an LLM:** it adds noise, cost, and a "how accurate are the labels?" question for reviewers.
+
+**Probe (verified on the pinned Mermaid 12.3 in Node):**
+- `mermaid.mermaidAPI.getDiagramFromText(code).db` returns:
+  - flowchart: `getVertices()` (id, label, shape), `getEdges()` (source, target, arrow type, stroke, label), `getSubGraphs()`, `getDirection()`
+  - mindmap: `getMindmap()`, the full tree with labels and numeric shapes
+- Example: `A -- yes --> D{Load Balancer}` → entity `{Load Balancer, diamond}`, relation `{A→D, arrow, "yes"}`.
+
+**Pieces:**
+- `tools/mermaid_validator/extract.mjs` (~100 lines): batch JSONL in/out like `validate.mjs`, same jsdom setup. One small function per diagram type.
+- `deep_mermaid/graph/{schema.py, extract.py, render.py, metrics.py}`
+- **Mapping tables** from Mermaid's internal names to our vocab, e.g. `arrow_point` + `dotted` → `dotted`, mindmap shape `3` → `circle`. We don't depend on Mermaid's numeric codes.
 - **Rule-based renderer** `render(G) -> mermaid code` (deterministic, IDs `n0, n1, …`).
-- **Round-trip check** on the whole dataset: `extract(render(extract(code))) == extract(code)` and `render(...)` validates. Target ≥ 99% for both types; anything lost is listed by feature.
-- Cache extracted graphs next to the encoder cache.
+- **Round-trip check** on the whole dataset: `extract(render(extract(code))) == extract(code)` and `render(...)` validates. Target ≥ 99% for both types; failures are listed by feature.
+- **Cache:** extracted graphs go to `outputs/graph_cache/` (gitignored, like the encoder cache). Optional later: push them as a `graph` column to the HF dataset.
+
+**Rules:**
+- **Unparseable model output** → empty graph, which scores 0 node/edge F1.
+- **Ignored in phase 1:** `classDef`, `style`, `click`, `linkStyle` (~4% of flowcharts have styles). The round-trip report counts what's lost.
+- **Risk:** `db` is an undocumented Mermaid API that can change between versions. Covered by the 12.3 pin, plus a test that fails if the API changes.
+
+### 4a. Dataset review (description ↔ graph consistency)
+The parser can't be wrong relative to the code, but the **code can be wrong relative to the description** (missing step, extra node, wrong branch). We use the graphs to find those cases:
+1. **Free first pass:** check whether the existing judge's scores on references (`scripts/judge.py --refs-as-preds`) already flag the bad pairs.
+2. **Claude review:** Claude compares each description with its extracted graph and **flags** mismatches with a reason. It doesn't rewrite the code itself, which would bias the data toward Claude's style. Haiku with the Batch API, a few dollars for ~9.4k rows.
+3. **Human check:** a person spot-checks ~50 flagged examples to measure how often a flag is a real mismatch.
+4. **Fix or drop** confirmed mismatches in **train/val only**. Test stays fixed so baseline numbers stay comparable. If test must change, publish a new dataset version and rerun the baseline once.
+5. **Publish** the cleaned data as a new pinned revision of `MermaidDatasetFixed`, with the flag list committed for traceability.
+
+### 4b. Other diagram types (phase 2)
+The schema covers them, but some carry information that doesn't fit a plain graph:
+
+| Type | Entities | Relations | Extra |
+|---|---|---|---|
+| sequence | participants | messages | **order matters** (`order` attr) |
+| class | classes | inherit, compose, … | **lists of members/methods** |
+| ER | entities | relations | cardinality attrs |
+| gantt | tasks, sections | dependencies | **dates, durations** |
+
+How well these fit is itself a result for the paper.
 
 ## 5. Structural prediction module
 
