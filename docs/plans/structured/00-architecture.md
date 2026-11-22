@@ -164,32 +164,33 @@ How well these fit is itself a result for the paper.
 - **Gradient flow:** G is discrete, so `L = L_ent + λ_rel·L_rel + λ_code·L_code` is a **sum of separately-trained parts**, not end-to-end. The paper text should say so (or we add a soft-graph variant as an ablation).
 - **Schedule:** (1) predictor on gold graphs; (2) renderer on noisy gold graphs; (3) renderer fine-tuned on predicted graphs. Same accelerate loop, encoder cache, W&B, and checkpointing as the baseline.
 
-## 8. Evaluation (makes the "diagnose independently" claim concrete)
+## 8. Evaluation
 
-| Setup | Structure from | Renderer | Measures |
-|---|---|---|---|
-| Baseline | — | baseline decoder | reference point |
-| A. Oracle structure | gold G | learned | renderer alone |
-| B. Oracle renderer | predicted G | rule-based | predictor alone |
-| C. Full model | predicted G | learned | end-to-end |
+**Decided: start simple.** The first evaluation compares the **full model vs. the baseline**, using the existing `evaluate.py` metrics:
+- validity, type accuracy
+- BLEU/chrF/exact match, on renamed IDs (§6)
+- LLM judge
+- all overall and per diagram type
 
-- **New graph metrics** (Hungarian-matched, ID-invariant): node F1 (label exact + fuzzy chrF), shape accuracy, edge F1 (direction + kind), edge-label accuracy, exact-graph match, and **tree-edit accuracy for mindmaps**.
-- Graph metrics are also computed on **baseline outputs** (via `extract.py`), so baseline vs. structured is a fair structural comparison.
-- Plus all existing metrics: validity, type accuracy, BLEU/chrF, LLM judge.
-- Ablations: no type conditioning; N ∈ {16, 32, 64}.
-- Stretch, if time allows: renderer with description access (issue #20).
+**Deferred to issue #21** (after the full comparison works):
+- **Stage-isolation setups:** gold graph + learned renderer; predicted graph + rule-based renderer
+- **Graph metrics** (node/edge F1, …) on both models' outputs
+
+These back the paper's "diagnose structure vs. syntax errors separately" claim, so the paper needs them eventually.
+
+**Later ablations:** no type conditioning; N ∈ {16, 32, 64}. **Stretch, if time allows:** renderer with description access (issue #20).
 
 ## 9. Proposed PRs (each with its own plan PR first)
 
 1. **Graph tooling:** schema, `extract.mjs`, rule-based renderer, round-trip report, graph metrics, graph metrics on baseline outputs.
-2. **Structural predictor:** queries + heads + Hungarian loss; evaluated as setup B.
-3. **Renderer:** graph encoder + baseline decoder on gold graphs; evaluated as setup A.
-4. **Full pipeline:** predicted-graph fine-tuning, `evaluate.py` support for setups A–C, W&B summary.
+2. **Structural predictor:** queries + heads + Hungarian loss; checked with training losses and spot checks.
+3. **Renderer:** graph encoder + baseline decoder on gold graphs.
+4. **Full pipeline:** predicted-graph fine-tuning, `evaluate.py` support for the full model, comparison with the baseline, W&B summary.
 5. **More types:** state (transitions, composite states), sequence (message order as an attr), class, ER (cardinality attrs), Gantt (dates/deps as attrs).
 
 ## 10. Open questions
 
 - ~~**Q1. Mindmap data.**~~ **Decided:** find and consolidate more real mindmap data (§4c); synthetic only as a fallback.
 - ~~**Q2. Bottleneck strictness.**~~ **Decided:** strict (graph only). Description access is deferred to issue #20.
-- **Q3. Is the learned renderer worth it?** For flowcharts and mindmaps the rule-based renderer is likely ~100% valid. The learned renderer matters more for later types and for style. Expect setup B to beat C on these two types; decide how to frame that.
+- **Q3. Is the learned renderer worth it?** For flowcharts and mindmaps the rule-based renderer is likely ~100% valid. The learned renderer matters more for later types and for style. Revisit with issue #21 (predicted graph + rule-based renderer may beat the full model on these two types).
 - ~~**Q4. Canonicalized IDs.**~~ **Decided:** rename to `n0, n1, …`; text metrics on renamed code for all models (§6).
