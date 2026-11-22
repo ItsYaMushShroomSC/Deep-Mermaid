@@ -138,6 +138,7 @@ How well these fit is itself a result for the paper.
 - **Per-slot heads:**
   - existence: sigmoid
   - entity kind + shape: softmax heads
+  - **Labels (decided):** predicted by Stage 1, using the two pieces below. The alternative (the renderer writes labels) is rejected: under the strict bottleneck (Decision 2) the renderer never sees the description, so it couldn't know the label text.
   - **label embedding**: linear → 1024-d, trained to match the frozen Qwen3 embedding of the gold label (cosine). Cheap, used in the matching cost.
   - **label text**: a small shared label decoder (2 layers, Qwen vocab, ≤16 tokens) prefixed with the slot vector and cross-attending to H, so it can copy words from the description. Run only on matched slots during training.
 - **Pair head:** MLP([q_i; q_j; q_i⊙q_j]) → relation kind (K+1, incl. "none"), ordered pairs so direction is explicit. Edge labels reuse the label decoder on the pair vector (flowchart only; most edges have no label → "none" token).
