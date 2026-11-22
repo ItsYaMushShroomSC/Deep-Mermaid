@@ -135,7 +135,11 @@ How well these fit is itself a result for the paper.
 - **Input:** G serialized as one token sequence, entities in a canonical order (BFS from roots, ties by label), e.g.
   `<type=flowchart> <dir=TD> <n0> <shape=rect> Service A <n1> … <e> <n0> <arrow> <n3> <lbl> Yes …`
 - **Graph encoder:** 2–3 Transformer layers over that sequence with slot-ID embeddings, then the **existing baseline decoder** (6 layers, Qwen vocab) cross-attends to it. Reuses `modeling/decoder.py`, generation, and KV cache as-is.
-- **Target code:** reference code with node IDs **canonicalized** (`n0, n1, …` by first appearance), since the graph doesn't carry the original IDs. Metrics compare against the canonicalized reference for every model, baseline included.
+- **Target code (decided):** reference code with node IDs **renamed** to `n0, n1, …` in order of first appearance, since the graph doesn't carry the original IDs (they're arbitrary and never drawn).
+  - `canonicalize_ids(code)` in `deep_mermaid/graph/`: gets the node IDs from the extractor, then replaces them only in ID positions, never inside labels.
+  - **Metrics:** BLEU/chrF/exact match are computed on renamed code for **every** model, baseline included (references and predictions both renamed). Raw-reference numbers go in the appendix.
+  - **Unparseable outputs** can't be renamed and are scored as written.
+  - **Unaffected:** graph metrics and validity ignore IDs anyway. Mindmaps mostly have no IDs.
 - **Exposure bias:** train on gold graphs with noise (drop/add 10% nodes or edges, swap shapes, perturb labels), then fine-tune on the predictor's own graphs.
 
 ## 7. Training
@@ -174,4 +178,4 @@ How well these fit is itself a result for the paper.
 - **Q1. Mindmap data (135 rows).** Options: train jointly with flowcharts and report mindmap as a transfer result; generate synthetic mindmaps (render random trees + LLM-written descriptions); or find another dataset. Recommendation: joint training + a few hundred synthetic examples.
 - ~~**Q2. Bottleneck strictness.**~~ **Decided:** strict (graph only). Description access is deferred to issue #20.
 - **Q3. Is the learned renderer worth it?** For flowcharts and mindmaps the rule-based renderer is likely ~100% valid. The learned renderer matters more for later types and for style. Expect setup B to beat C on these two types; decide how to frame that.
-- **Q4. Canonicalized IDs** change chrF/BLEU for everyone. OK to report metrics on canonicalized references (raw-reference numbers in the appendix)?
+- ~~**Q4. Canonicalized IDs.**~~ **Decided:** rename to `n0, n1, …`; text metrics on renamed code for all models (§6).
