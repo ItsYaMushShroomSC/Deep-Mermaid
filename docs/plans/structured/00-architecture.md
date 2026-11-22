@@ -148,7 +148,9 @@ How well these fit is itself a result for the paper.
 
 - **Input:** G serialized as one token sequence, entities in a canonical order (BFS from roots, ties by label), e.g.
   `<type=flowchart> <dir=TD> <n0> <shape=rect> Service A <n1> … <e> <n0> <arrow> <n3> <lbl> Yes …`
-- **Graph encoder:** 2–3 Transformer layers over that sequence with slot-ID embeddings, then the **existing baseline decoder** (6 layers, Qwen vocab) cross-attends to it. Reuses `modeling/decoder.py`, generation, and KV cache as-is.
+- **Graph encoder:** 2–3 Transformer layers over that sequence with slot-ID embeddings. A decoder with the **same architecture** as the baseline (6 layers, Qwen vocab, `modeling/decoder.py`) cross-attends to it. Generation and the KV cache are reused as code.
+- **Trained from scratch (decided):** no weights come from the trained baseline. The structure-aware model is fully independent, so the comparison with the baseline is clean.
+- **Shared embeddings:** the graph encoder and the renderer decoder share one token embedding, since graph labels use the same Qwen tokens.
 - **Target code (decided):** reference code with node IDs **renamed** to `n0, n1, …` in order of first appearance, since the graph doesn't carry the original IDs (they're arbitrary and never drawn).
   - `canonicalize_ids(code)` in `deep_mermaid/graph/`: gets the node IDs from the extractor, then replaces them only in ID positions, never inside labels.
   - **Metrics:** BLEU/chrF/exact match are computed on renamed code for **every** model, baseline included (references and predictions both renamed). Raw-reference numbers go in the appendix.
@@ -161,8 +163,12 @@ How well these fit is itself a result for the paper.
 - **Matching** (per example, `scipy.optimize.linear_sum_assignment`):
   `C(i, σ(i)) = −λ_ex·p_exist − λ_kind·p(kind) + λ_lbl·(1 − cos(label_emb, gold_emb))`
 - **Losses on matched slots:** existence BCE (no-object weight 0.1), kind/shape CE, label cosine + label-token CE, relation CE over all ordered pairs of matched slots (unmatched pairs → "none", down-weighted), code CE in the renderer.
-- **Gradient flow:** G is discrete, so `L = L_ent + λ_rel·L_rel + λ_code·L_code` is a **sum of separately-trained parts**, not end-to-end. The paper text should say so (or we add a soft-graph variant as an ablation).
-- **Schedule:** (1) predictor on gold graphs; (2) renderer on noisy gold graphs; (3) renderer fine-tuned on predicted graphs. Same accelerate loop, encoder cache, W&B, and checkpointing as the baseline.
+- **Sequential training (decided).** G is discrete, so the code loss can't flow back into Part 1. The two parts are trained one after the other, each with its own loss:
+  1. **Part 1 (structural predictor)** on gold graphs, loss `L_ent + λ_rel·L_rel` only.
+  2. **Part 2 (renderer)** on noisy gold graphs, loss `L_code` only.
+  3. **Part 2 fine-tuned on Part 1's predicted graphs** (Part 1 frozen, its graphs generated once and cached), loss `L_code` only. This reduces the train/test mismatch.
+- Same accelerate loop, encoder cache, W&B and checkpointing as the baseline. Each part is its own run and checkpoint.
+- **Paper wording:** keep the equation, but state that the graph is discrete, so the structural module (`L_ent + λ_rel·L_rel`) and the renderer (`L_code`) are trained sequentially with separate losses, not end-to-end. `λ_code` then has no effect and can be dropped from the equation.
 
 ## 8. Evaluation
 
