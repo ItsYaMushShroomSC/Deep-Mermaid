@@ -114,6 +114,7 @@ The schema covers them, but some carry information that doesn't fit a plain grap
 | class | classes | inherit, compose, … | **lists of members/methods** |
 | ER | entities | relations | cardinality attrs |
 | gantt | tasks, sections | dependencies | **dates, durations** |
+| state | states (incl. `[*]` start/end), composite states | transitions (with labels), `contains` | closest to flowchart: likely the easiest phase-2 type |
 
 How well these fit is itself a result for the paper.
 
@@ -165,7 +166,7 @@ How well these fit is itself a result for the paper.
 2. **Structural predictor:** queries + heads + Hungarian loss; evaluated as setup B.
 3. **Renderer:** graph encoder + baseline decoder on gold graphs; evaluated as setup A.
 4. **Full pipeline:** predicted-graph fine-tuning, `evaluate.py` support for setups A–C, W&B summary.
-5. **More types:** sequence (message order as an attr), class, ER (cardinality attrs), Gantt (dates/deps as attrs).
+5. **More types:** state (transitions, composite states), sequence (message order as an attr), class, ER (cardinality attrs), Gantt (dates/deps as attrs).
 
 ## 10. Open questions
 
