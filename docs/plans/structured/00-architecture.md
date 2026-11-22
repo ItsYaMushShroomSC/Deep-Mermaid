@@ -1,6 +1,6 @@
 # Structure-Aware Model: Architecture Plan
 
-Turns the paper's "Structure-Aware Model" section into a concrete design. Scope: **flowchart + mindmap first**, other types later.
+Turns the paper's "Structure-Aware Model" section into a concrete design. **Scope: all 7 diagram types from the start** (flowchart, sequence, class, ER, state, gantt, mindmap). There are no separate phases.
 
 ## 1. Pipeline at a glance
 
@@ -9,28 +9,37 @@ description ──► Qwen3-Embedding (frozen, cached) ──► H ∈ R^{S×102
                                                      │
                      type head (pooled H) ──► τ ─────┤ (conditioning)
                                                      ▼
-                     Structural prediction module (N=32 learned queries, 6-layer DETR-style decoder)
-                       per slot i:  exist p_i · entity type · label · attrs
-                       per pair (i,j): relation type (incl. "none") · edge label
+                     Part 1: structural prediction module (N=48 learned queries, 6-layer DETR-style decoder)
+                       per slot i:  exist p_i · entity kind · label · attrs
+                       per pair (i,j): relation kind (incl. "none") · edge label · attrs
                                                      │  threshold + decode labels
                                                      ▼
                      Typed graph G  (discrete, serialized)
                                                      │
-                     Graph encoder (2–3 layers) ──► Graph-to-Mermaid decoder (current baseline decoder) ──► code
+                     Part 2: graph encoder (2–3 layers) ──► decoder (baseline architecture, trained from scratch) ──► code
 ```
 
-**Decided: strict bottleneck.** The graph is a **discrete bottleneck**: the renderer sees only G (plus τ), never the description. That is what makes "structure errors vs. syntax errors" separable (§8). A renderer that also sees the description is a stretch experiment, tracked in issue #20.
+- **Strict bottleneck (decided):** the renderer (Part 2) sees only G (plus τ), never the description. When the output is wrong, we can then tell whether the graph or the code-writing was at fault (full analysis in issue #21).
+- **Stretch experiment:** a renderer that also sees the description, tracked in issue #20.
+- **Type conditioning τ:** the gold type during training, the type head's prediction at test (baseline type accuracy is already 99.8%).
 
-## 2. Data sizes (MermaidDatasetFixed)
+## 2. Data sizes
 
-| Type | Rows | Lines p50 / p99 / max | Notes |
+Current `MermaidDatasetFixed` (before PR 1 adds data, §4c):
+
+| Type | Rows | Entities p50 / p99 / max (approx.) | Notes |
 |---|---|---|---|
 | flowchart | 5,300 | 5 / 15 / 23 | 9% subgraphs, 4% classDef/style |
-| mindmap | **135** | 21 / 21 / 25 | ~14 test examples |
+| sequence | 1,303 | 9 / 16 / 26 | participants + messages; **61% repeat a sender→receiver pair** |
+| class | 853 | 4 / 7 / 9 | members are attrs, not entities |
+| ER | 685 | ≤ 42 lines incl. attributes | attributes are attrs, so far fewer entities |
+| gantt | 572 | 5 / 7 / 8 | tasks |
+| state | 498 | 6 / 12 / 13 | states |
+| mindmap | 135 | 21 / 21 / 25 | ~14 test examples |
 
-- Graphs are small, so **N = 32 queries** covers everything (max ≈ 24 nodes). Pairwise head is 32×32 = 1,024 pairs: cheap.
-- **Mindmap is too small to train on alone.**
-  - **Decided:** found real data + ~690 synthetic mindmaps bring every type to ≥ 1,000 rows (§4c). Still one model trained on all types together.
+- **N = 48 queries** leaves headroom over the largest diagrams (~26 entities). Pair head: 48×48 = 2,304 pairs, still cheap. PR 2–3 re-measure the exact entity counts with the real extractor.
+- After PR 1, every type has ≥ 1,000 rows (§4c). One model is trained on all 7 types together.
+- **Mindmap test has only 14 real rows**, so its score is noisy. Report it with that caveat (e.g. a bootstrap interval).
 
 ## 3. Graph schema (unified)
 
@@ -39,80 +48,81 @@ description ──► Qwen3-Embedding (frozen, cached) ──► H ∈ R^{S×102
 ```python
 Entity:   kind, label: str, attrs: dict          # slot is the identity; Mermaid IDs are not predicted
 Relation: src, tgt, kind, label: str | None, attrs: dict
-Graph:    diagram_type, attrs (e.g. direction), entities, relations
+Graph:    diagram_type, attrs (e.g. direction, title), entities, relations
 ```
 
+**Each pair of entities has at most one relation.** The pair head predicts one relation per ordered pair. Anything that can repeat between the same two entities (sequence messages) is therefore made an **entity** of its own.
+
+**Per-type mapping:**
+
+| Type | Entity kinds | Relation kinds | Attrs |
+|---|---|---|---|
+| flowchart | node, subgraph | arrow, open, dotted, thick, `contains` (subgraph→node) | node shape; edge label; graph direction |
+| mindmap | node (root flag) | `child` (parent→child) | node shape |
+| state | state, start `[*]`, end `[*]`, composite | transition (with label), `contains` (composite→state) | special shapes (choice, fork, join) |
+| sequence | participant, actor, **message**, block (loop/alt/opt) | `from` / `to` (message→participant), **`next`** (message→message, gives order), `contains` (block→message) | message arrow type; message text is the label |
+| class | class | inheritance, composition, aggregation, association, dependency, realization, link | **members** (text attr), annotation (`<<interface>>`); relation label + end cardinalities |
+| ER | entity | relationship | **attribute block** (text attr); relation label; cardinality of each end (`\|o`, `\|\|`, `}o`, `}\|`); identifying or not |
+| gantt | section, task | `contains` (section→task), `after` (dependency), `next` (task order) | task timing text (`2024-01-01, 3d`), status (done/active/crit); graph `dateFormat`, title |
+
+- **Free-text attrs** (class members, ER attribute blocks, gantt timing) are written by the label decoder, the same way as labels (§5).
+- **Ignored for now:** `classDef`, `style`, `click`, `linkStyle` (flowchart), sequence notes and activations, class/state notes, gantt `excludes`/`axisFormat`. The round-trip check (§4) counts what's lost per type.
+- **Mindmap sibling order:** ignored for now (any order is fine).
+
 **Per-type vocabulary** (the label sets for the classifier heads):
-- **Built from data:** `scripts/build_graph_vocab.py` runs the extractor on the training split and collects every entity kind, relation kind and shape per type. Values seen fewer than 5 times map to `other`.
+- **Built from data:** `scripts/build_graph_vocab.py` runs the extractor on the training split and collects every entity kind, relation kind and categorical attr value per type. Values seen fewer than 5 times map to `other`.
 - **Stored in git:** `deep_mermaid/graph/vocab.yaml`. The file records the dataset revision it was built from, and changes go through PR review.
 - **Copied into every checkpoint** (`best/graph_vocab.yaml`), so a head index keeps its meaning even if the repo file changes later.
 - **Model:** the heads cover the union of all types' vocabularies, masked to the kinds valid for the current diagram type.
-- **New type:** add one extractor function and one vocab entry.
 
-| | flowchart | mindmap |
-|---|---|---|
-| entity kinds | node, subgraph | node (root flag in attrs) |
-| entity attrs | shape (rect, round, diamond, circle, stadium, …) | shape (default, round, square, circle, cloud, bang, hexagon) |
-| relation kinds | arrow `-->`, open `---`, dotted `-.->`, thick `==>`, `contains` (subgraph→node) | `child` (parent→child) |
-| relation label | edge text (`-- Yes -->`) | — |
-| graph attrs | direction TD/LR/BT/RL | — |
-
-- Ignored in phase 1: `classDef`, `style`, `click`, `linkStyle`. Measured by the round-trip check (§4).
-- Sibling order in mindmaps: store an `order` attr on `child` relations (predicted as a small regression/ordinal head), or accept any order. Default: ignore order in phase 1.
-
-## 4. Ground-truth graph extraction (new tooling, do first)
+## 4. Ground-truth graph extraction (PR 2–3)
 
 **Decided: Mermaid's own parser, not regexes and not LLM labeling.**
 - **Why:** the graph is fully written in the code, so a deterministic parse is exact, free and reproducible.
-- **Same tool at eval:** the identical extractor runs on model outputs for graph metrics.
+- **Same tool at eval:** the identical extractor runs on model outputs.
 - **Why not regex:** it breaks on chained edges (`A-->B-->C`), `&`, quoted labels and inline shapes.
 - **Why not an LLM:** it adds noise, cost, and a "how accurate are the labels?" question for reviewers.
 
-**Probe (verified on the pinned Mermaid 12.3 in Node):**
+**Probe (verified for flowchart and mindmap on the pinned Mermaid 12.3 in Node):**
 - `mermaid.mermaidAPI.getDiagramFromText(code).db` returns:
   - flowchart: `getVertices()` (id, label, shape), `getEdges()` (source, target, arrow type, stroke, label), `getSubGraphs()`, `getDirection()`
   - mindmap: `getMindmap()`, the full tree with labels and numeric shapes
 - Example: `A -- yes --> D{Load Balancer}` → entity `{Load Balancer, diamond}`, relation `{A→D, arrow, "yes"}`.
+- **To verify in PR 2–3:** the DB accessors for the other 5 types (e.g. sequence actors/messages, class classes/relations, ER entities/relationships, state states/relations, gantt tasks). If a type's DB lacks something, fall back to that type's parser output for just that field.
 
 **Pieces:**
-- `tools/mermaid_validator/extract.mjs` (~100 lines): batch JSONL in/out like `validate.mjs`, same jsdom setup. One small function per diagram type.
-- `deep_mermaid/graph/{schema.py, extract.py, render.py, metrics.py}`
+- `tools/mermaid_validator/extract.mjs`: batch JSONL in/out like `validate.mjs`, same jsdom setup. One small function per diagram type.
+- `deep_mermaid/graph/{schema.py, extract.py, render.py, canonical.py, metrics.py}`
 - **Mapping tables** from Mermaid's internal names to our vocab, e.g. `arrow_point` + `dotted` → `dotted`, mindmap shape `3` → `circle`. We don't depend on Mermaid's numeric codes.
-- **Rule-based renderer** `render(G) -> mermaid code` (deterministic, IDs `n0, n1, …`).
-- **Round-trip check** on the whole dataset: `extract(render(extract(code))) == extract(code)` and `render(...)` validates. Target ≥ 99% for both types; failures are listed by feature.
-- **Storage (decided): the gold graphs live in the HF dataset**, as a new `graph` column in `Deep-Mermaid-SCJ/MermaidDatasetFixed`. Everyone loads the same graphs and nobody re-runs extraction. Added in **PR 3 (Dataset v2)**, on top of the full dataset from PR 1 (§4c):
-  1. `scripts/add_graphs/build.py` loads the pinned PR 1 dataset, runs the extractor, and adds the `graph` column.
-  2. It writes the result **locally** (`data/mermaid-with-graphs/`: parquet, plus a CSV for browsing in a spreadsheet).
-  3. We review it locally (round-trip report, spot checks, §4a review) until it's good.
-  4. Upload it as a **new revision** of the HF dataset, then bump `revision:` in the config. Old revisions stay available, so baseline runs remain reproducible.
-- **Column format:** `graph` is a **JSON string**: `{"entities": [...], "relations": [...], "attrs": {...}}`. Each type has different fields, and a string works the same in parquet and CSV. Types without an extractor yet (sequence, class, …) get `null` until PR 7.
-- `--verify` (as in `clean_dataset`) rebuilds the column and fails unless it is identical to the published version.
-
-**Rules:**
-- **Unparseable model output** → empty graph, which scores 0 node/edge F1.
-- **Ignored in phase 1:** `classDef`, `style`, `click`, `linkStyle` (~4% of flowcharts have styles). The round-trip report counts what's lost.
+- **Rule-based renderer** `render(G) -> mermaid code`, deterministic, one function per type.
+- **Round-trip check** on the whole dataset, per type: `extract(render(extract(code))) == extract(code)` and `render(...)` validates. Target ≥ 99% per type; failures are listed by feature.
 - **Risk:** `db` is an undocumented Mermaid API that can change between versions. Covered by the 12.3 pin, plus a test that fails if the API changes.
 
-### 4a. Dataset review (description ↔ graph consistency)
+**Canonical order** (`canonical.py`; one definition, used everywhere):
+- Entities are ordered by **BFS from the roots** (entities with no incoming structural relation), ties broken by label, then by first appearance. Ordered types follow their `next` chain (sequence messages, gantt tasks).
+- This single order is used for:
+  1. the renderer's input serialization (§6)
+  2. the **ID renaming** of target code (§6)
+  3. the ID renaming of references and of every model's outputs before BLEU/chrF (§8)
+- So `<n3>` in the serialized graph is always `n3` in the code.
+
+**Storage (decided): the gold graphs live in the HF dataset**, as a new `graph` column in `Deep-Mermaid-SCJ/MermaidDatasetFixed`. Everyone loads the same graphs and nobody re-runs extraction. Added in **PR 4 (Dataset v2)**, on top of the full dataset from PR 1 (§4c):
+1. `scripts/add_graphs/build.py` loads the pinned PR 1 dataset, runs the extractor, and adds the `graph` column for all 7 types.
+2. It writes the result **locally** (`data/mermaid-with-graphs/`: parquet, plus a CSV for browsing in a spreadsheet).
+3. We review it locally (round-trip report, spot checks, §4a review) until it's good.
+4. Upload it as a **new revision** of the HF dataset, then bump `revision:` in the config. Old revisions stay available, so baseline runs remain reproducible.
+
+- **Column format:** `graph` is a **JSON string**: `{"entities": [...], "relations": [...], "attrs": {...}}`. Each type has different fields, and a string works the same in parquet and CSV.
+- `--verify` (as in `clean_dataset`) rebuilds the column and fails unless it is identical to the published version.
+- **Unparseable model output** → empty graph (relevant to graph metrics in issue #21).
+
+### 4a. Dataset review (description ↔ graph consistency, PR 4)
 The parser can't be wrong relative to the code, but the **code can be wrong relative to the description** (missing step, extra node, wrong branch). We use the graphs to find those cases:
 1. **Free first pass:** check whether the existing judge's scores on references (`scripts/judge.py --refs-as-preds`) already flag the bad pairs.
-2. **Claude review:** Claude compares each description with its extracted graph and **flags** mismatches with a reason. It doesn't rewrite the code itself, which would bias the data toward Claude's style. Haiku with the Batch API, a few dollars for ~9.4k rows.
+2. **Claude review:** Claude compares each description with its extracted graph and **flags** mismatches with a reason. It doesn't rewrite the code itself, which would bias the data toward Claude's style. Haiku with the Batch API: a few dollars for ~11.7k rows.
 3. **Human check:** a person spot-checks ~50 flagged examples to measure how often a flag is a real mismatch.
-4. **Fix or drop** confirmed mismatches in **train/val only**. This is safe because the `split` column is frozen in PR 1 (§4c, step 1). Test stays fixed so baseline numbers stay comparable. If test must change, publish a new dataset version and rerun the baseline once.
-5. **Publish** the cleaned data as a new pinned revision of `MermaidDatasetFixed`, with the flag list committed for traceability.
-
-### 4b. Other diagram types (PR 7)
-The schema covers them, but some carry information that doesn't fit a plain graph:
-
-| Type | Entities | Relations | Extra |
-|---|---|---|---|
-| sequence | participants | messages | **order matters** (`order` attr) |
-| class | classes | inherit, compose, … | **lists of members/methods** |
-| ER | entities | relations | cardinality attrs |
-| gantt | tasks, sections | dependencies | **dates, durations** |
-| state | states (incl. `[*]` start/end), composite states | transitions (with labels), `contains` | closest to flowchart: likely the easiest phase-2 type |
-
-How well these fit is itself a result for the paper.
+4. **Fix or drop** confirmed mismatches in **train/val only**. This is safe because the `split` column is frozen in PR 1 (§4c, step 1). Test stays fixed so baseline numbers stay comparable.
+5. **Publish** with the `graph` column revision, with the flag list committed for traceability.
 
 ### 4c. Full dataset: frozen split, added data, synthetic mindmaps (PR 1)
 
@@ -154,62 +164,70 @@ How well these fit is itself a result for the paper.
    - **Few-shot examples come from the real train split only.**
    - **Shape targets match the real data:** depth 2–4, ~3–5 branches, ~15–25 nodes, with some variation. Topics vary across domains, with no repeats. Some node shapes at about the real rate.
 2. **Validate** each diagram with the validator, and retry or drop failures.
-3. **Check** that the description mentions the root and most branch labels. Drop near-duplicates (of each other and of real rows).
+3. **Check:**
+   - The description names the root topic and covers the main branches in natural wording, about as explicitly as real prompts do (not a list of every label).
+   - Drop near-duplicates (of each other and of real rows).
 4. **Store** with `source: synthetic`, plus the generator model and prompt version. **Train split only.**
 5. **Human check:** spot-check ~50 examples.
 
 **Step 5:** build locally (parquet + CSV), review, then upload as a new HF dataset revision. Same flow as `scripts/clean_dataset/`, with `--verify`.
 
-**Baseline fairness:** the baseline is **retrained on the PR 1 dataset**, so baseline vs. structure-aware compares architectures on the same data.
+**Baseline fairness:** the baseline is **retrained on the PR 1 dataset**. Both models then cover the same 7 types on the same data, so the comparison is between architectures.
 
 **Balance:** after PR 1 every type has ≥ 1,000 rows, but flowcharts are still ~5×. Add balanced sampling across types (e.g. ∝ count^0.5) only if rare types still lag.
 
-## 5. Structural prediction module
+## 5. Part 1: structural prediction module
 
 - **Input memory:** H (cached) + a type embedding τ prepended as one extra memory token.
-- **Queries:** N=32 learned embeddings (+ τ added), 6-layer Transformer decoder, d=512, cross-attends to H. Aux losses after every layer (DETR deep supervision).
+- **Queries:** N=48 learned embeddings (+ τ added), 6-layer Transformer decoder, d=512, cross-attends to H. Aux losses after every layer (DETR deep supervision).
 - **Per-slot heads:**
   - existence: sigmoid
-  - entity kind + shape: softmax heads
-  - **Labels (decided):** predicted by Stage 1, using the two pieces below. The alternative (the renderer writes labels) is rejected: under the strict bottleneck (Decision 2) the renderer never sees the description, so it couldn't know the label text.
+  - entity kind + categorical attrs (shape, status, annotation): softmax heads, masked by type
+  - **Labels (decided):** predicted by Part 1, using the two pieces below. The alternative (the renderer writes labels) is rejected: under the strict bottleneck the renderer never sees the description, so it couldn't know the label text.
   - **label embedding**: linear → 1024-d, trained to match the frozen Qwen3 embedding of the gold label (cosine). Cheap, used in the matching cost.
-  - **label text**: a small shared label decoder (2 layers, Qwen vocab, ≤16 tokens) prefixed with the slot vector and cross-attending to H, so it can copy words from the description. Run only on matched slots during training.
-- **Pair head:** MLP([q_i; q_j; q_i⊙q_j]) → relation kind (K+1, incl. "none"), ordered pairs so direction is explicit. Edge labels reuse the label decoder on the pair vector (flowchart only; most edges have no label → "none" token).
-- **Graph type head** (pooled H → diagram type, direction). Baseline type accuracy is already 99.8%, so this is easy.
+  - **label decoder**: a small shared decoder (2 layers, Qwen vocab) prefixed with the slot vector and cross-attending to H, so it can copy words from the description. It writes labels (≤ 16 tokens) and **free-text attrs** (class members, ER attribute blocks, gantt timing; max length set from the p99 measured in PR 2–3). Run only on matched slots during training.
+- **Pair head:** MLP([q_i; q_j; q_i⊙q_j]) → relation kind (K+1, incl. "none"), ordered pairs so direction is explicit. Categorical relation attrs (e.g. ER/class cardinalities) are extra small heads on the pair vector. Relation labels reuse the label decoder on the pair vector.
+- **Graph type head** (pooled H → diagram type) plus small heads for categorical graph attrs (e.g. flowchart direction).
 
-## 6. Graph-to-Mermaid renderer
+## 6. Part 2: Graph-to-Mermaid renderer
 
-- **Input:** G serialized as one token sequence, entities in a canonical order (BFS from roots, ties by label), e.g.
+- **Input:** G serialized as one token sequence in the **canonical order** (§4), e.g.
   `<type=flowchart> <dir=TD> <n0> <shape=rect> Service A <n1> … <e> <n0> <arrow> <n3> <lbl> Yes …`
 - **Graph encoder:** 2–3 Transformer layers over that sequence with slot-ID embeddings. A decoder with the **same architecture** as the baseline (6 layers, Qwen vocab, `modeling/decoder.py`) cross-attends to it. Generation and the KV cache are reused as code.
 - **Trained from scratch (decided):** no weights come from the trained baseline. The structure-aware model is fully independent, so the comparison with the baseline is clean.
 - **Shared embeddings:** the graph encoder and the renderer decoder share one token embedding, since graph labels use the same Qwen tokens.
-- **Target code (decided):** reference code with node IDs **renamed** to `n0, n1, …` in order of first appearance, since the graph doesn't carry the original IDs (they're arbitrary and never drawn).
-  - `canonicalize_ids(code)` in `deep_mermaid/graph/`: gets the node IDs from the extractor, then replaces them only in ID positions, never inside labels.
+- **Target code (decided):** reference code with **hidden** node IDs renamed to `n0, n1, …` in the canonical order (§4), since the graph doesn't carry the original IDs (they're arbitrary and never drawn).
+  - **Only IDs that aren't displayed** are renamed: flowchart node IDs, state IDs with a separate description (`state "Waiting" as s1`), sequence participant aliases, gantt task IDs. Names that *are* the visible label (class names, ER entity names, plain state and participant names) are kept.
+  - `canonicalize_ids(code)` in `deep_mermaid/graph/canonical.py`: extracts the graph, then replaces IDs only in ID positions, never inside labels.
   - **Metrics:** BLEU/chrF/exact match are computed on renamed code for **every** model, baseline included (references and predictions both renamed). Raw-reference numbers go in the appendix.
   - **Unparseable outputs** can't be renamed and are scored as written.
-  - **Unaffected:** graph metrics and validity ignore IDs anyway. Mindmaps mostly have no IDs.
-- **Exposure bias:** train on gold graphs with noise (drop/add 10% nodes or edges, swap shapes, perturb labels), then fine-tune on the predictor's own graphs.
+- **Faithful renderer (decided):** trained on **gold graphs only**, so it learns to write exactly what the graph says.
+  - No training on noisy or predicted graphs. There the target code would contain things missing from the input graph, which would teach the renderer to invent nodes and labels it can't know.
+  - Part 1's mistakes therefore show up as faithfully drawn wrong diagrams, which keeps errors attributable to the stage that made them.
 
 ## 7. Training
 
 - **Matching** (per example, `scipy.optimize.linear_sum_assignment`):
   `C(i, σ(i)) = −λ_ex·p_exist − λ_kind·p(kind) + λ_lbl·(1 − cos(label_emb, gold_emb))`
-- **Losses on matched slots:** existence BCE (no-object weight 0.1), kind/shape CE, label cosine + label-token CE, relation CE over all ordered pairs of matched slots (unmatched pairs → "none", down-weighted), code CE in the renderer.
-- **Sequential training (decided).** G is discrete, so the code loss can't flow back into Part 1. The two parts are trained one after the other, each with its own loss:
-  1. **Part 1 (structural predictor)** on gold graphs, loss `L_ent + λ_rel·L_rel` only.
-  2. **Part 2 (renderer)** on noisy gold graphs, loss `L_code` only.
-  3. **Part 2 fine-tuned on Part 1's predicted graphs** (Part 1 frozen, its graphs generated once and cached), loss `L_code` only. This reduces the train/test mismatch.
+- **Losses on matched slots:**
+  - existence BCE (no-object weight 0.1)
+  - kind / categorical-attr CE
+  - label cosine + label/attr-text token CE
+  - relation CE over all ordered pairs of matched slots (unmatched pairs → "none", down-weighted)
+- **Separate training (decided).** G is discrete, so the code loss can't flow back into Part 1. Each part has its own loss:
+  1. **Part 1 (structural predictor):** on gold graphs, loss `L_ent + λ_rel·L_rel`.
+  2. **Part 2 (renderer):** on gold graphs, loss `L_code`.
+  - Neither part needs the other's outputs during training, so the two runs are independent and can run at the same time. At test, Part 1's predicted graph feeds Part 2.
 - Same accelerate loop, encoder cache, W&B and checkpointing as the baseline. Each part is its own run and checkpoint.
-- **Paper wording:** keep the equation, but state that the graph is discrete, so the structural module (`L_ent + λ_rel·L_rel`) and the renderer (`L_code`) are trained sequentially with separate losses, not end-to-end. `λ_code` then has no effect and can be dropped from the equation.
+- **Paper wording:** keep the equation, but state that the graph is discrete, so the structural module (`L_ent + λ_rel·L_rel`) and the renderer (`L_code`) are trained separately with their own losses, not end-to-end. `λ_code` then has no effect and can be dropped from the equation.
 
 ## 8. Evaluation
 
-**Decided: start simple.** The first evaluation compares the **full model vs. the baseline**, using the existing `evaluate.py` metrics:
+**Decided: start simple.** The first evaluation compares the **full model vs. the retrained baseline** on all 7 types, using the existing `evaluate.py` metrics:
 - validity, type accuracy
 - BLEU/chrF/exact match, on renamed IDs (§6)
 - LLM judge
-- all overall and per diagram type
+- all overall and per diagram type (mindmap with the small-sample caveat, §2)
 
 **Deferred to issue #21** (after the full comparison works):
 - **Stage-isolation setups:** gold graph + learned renderer; predicted graph + rule-based renderer
@@ -217,7 +235,7 @@ How well these fit is itself a result for the paper.
 
 These back the paper's "diagnose structure vs. syntax errors separately" claim, so the paper needs them eventually.
 
-**Later ablations:** no type conditioning; N ∈ {16, 32, 64}. **Stretch, if time allows:** renderer with description access (issue #20).
+**Later ablations:** no type conditioning; N ∈ {32, 48, 64}. **Stretch, if time allows:** renderer with description access (issue #20).
 
 ## 9. Proposed PRs (each with its own plan PR first)
 
@@ -226,20 +244,21 @@ Rough sizes for reference; past code PRs were ~1,000–1,200 lines.
 | # | PR | Contents | Est. lines |
 |---|---|---|---|
 | 1 | **Full dataset** | Frozen `split` column + loader `split_field`; drop 15 off-type rows; merge found data (dedupe, near-dup check vs. val/test, cleaning, `source` column); ~690 synthetic mindmaps; upload new revision; retrain baseline on it (§4c) | ~800 |
-| 2 | **Graph tooling** | Schema, `extract.mjs`, rule-based renderer, round-trip check, ID renaming, vocab builder (§3–§4). Flowchart + mindmap | ~1,000 |
-| 3 | **Dataset v2** | `graph` column for flowchart + mindmap, Claude description↔graph review, upload new revision (§4, §4a) | ~500 |
-| 4 | **Structural predictor** | Queries, heads, Hungarian matching, losses, label decoder, graph data loading (§5, §7) | ~1,300 |
-| 5 | **Renderer** | Graph encoder + decoder (same architecture as baseline, from scratch), noise augmentation (§6) | ~800 |
-| 6 | **Full pipeline + evaluation** | Predicted-graph caching + fine-tuning, `evaluate.py` support, renamed-ID metrics, comparison with the baseline (§7–§8) | ~800 |
-| 7 | **All remaining types** | Extractor, renderer, vocab and `graph` column for state, sequence, class, ER and gantt in one PR; then train and evaluate on all 7 types (§4b) | ~2,000+ |
+| 2 | **Graph tooling A** | Schema, `extract.mjs`, rule-based renderer, round-trip check, canonical order + ID renaming, vocab builder, for **flowchart, state, mindmap** (the graph-like types) (§3–§4) | ~1,200 |
+| 3 | **Graph tooling B** | Same pieces for **sequence, class, ER, gantt** (messages as entities, `next` order, free-text attrs, cardinalities) | ~1,200 |
+| 4 | **Dataset v2** | `graph` column for all 7 types, Claude description↔graph review, upload new revision (§4, §4a) | ~500 |
+| 5 | **Structural predictor (Part 1)** | Queries, heads, Hungarian matching, losses, label decoder, graph data loading (§5, §7) | ~1,400 |
+| 6 | **Renderer (Part 2)** | Graph serialization, graph encoder + decoder (baseline architecture, from scratch) (§6) | ~700 |
+| 7 | **Full pipeline + evaluation** | Part 1 → Part 2 inference, `evaluate.py` support, renamed-ID metrics, comparison with the baseline (§8) | ~700 |
 
-PR 7 is the largest. If review gets heavy, split it into tooling (extractors + renderers + `graph` column) and training/eval.
+PRs 2 and 3 split one job (graph tooling for all 7 types) by type to keep reviews at the usual size.
 
 Follow-ups: issue #20 (renderer with description access), issue #21 (stage-isolation setups + graph metrics).
 
 ## 10. Open questions
 
-- ~~**Q1. Mindmap data.**~~ **Decided:** ≥ 1,000 rows per type: found real data first, ~690 synthetic mindmaps for the rest, train only (§4c).
+- ~~**Q1. Data per type.**~~ **Decided:** ≥ 1,000 rows per type: found real data first, ~690 synthetic mindmaps for the rest, train only (§4c).
 - ~~**Q2. Bottleneck strictness.**~~ **Decided:** strict (graph only). Description access is deferred to issue #20.
-- **Q3. Is the learned renderer worth it?** For flowcharts and mindmaps the rule-based renderer is likely ~100% valid. The learned renderer matters more for later types and for style. Revisit with issue #21 (predicted graph + rule-based renderer may beat the full model on these two types).
-- ~~**Q4. Canonicalized IDs.**~~ **Decided:** rename to `n0, n1, …`; text metrics on renamed code for all models (§6).
+- **Q3. Is the learned renderer worth it?** The rule-based renderer is likely ~100% valid on gold graphs. If "predicted graph + rule-based renderer" beats the full model, the learned renderer isn't pulling its weight. Revisit with issue #21.
+- ~~**Q4. Canonicalized IDs.**~~ **Decided:** rename hidden IDs to `n0, n1, …` in canonical order; text metrics on renamed code for all models (§6).
+- ~~**Q5. Staged scope.**~~ **Decided:** all 7 types from the start, no phase 1/phase 2.
