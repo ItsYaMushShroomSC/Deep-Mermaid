@@ -79,7 +79,13 @@ Graph:    diagram_type, attrs (e.g. direction), entities, relations
 - **Mapping tables** from Mermaid's internal names to our vocab, e.g. `arrow_point` + `dotted` → `dotted`, mindmap shape `3` → `circle`. We don't depend on Mermaid's numeric codes.
 - **Rule-based renderer** `render(G) -> mermaid code` (deterministic, IDs `n0, n1, …`).
 - **Round-trip check** on the whole dataset: `extract(render(extract(code))) == extract(code)` and `render(...)` validates. Target ≥ 99% for both types; failures are listed by feature.
-- **Cache:** extracted graphs go to `outputs/graph_cache/` (gitignored, like the encoder cache). Optional later: push them as a `graph` column to the HF dataset.
+- **Storage (decided): the gold graphs live in the HF dataset**, as a new `graph` column in `Deep-Mermaid-SCJ/MermaidDatasetFixed`. Everyone loads the same graphs and nobody re-runs extraction. Same flow as [scripts/clean_dataset/](../../../scripts/clean_dataset/):
+  1. `scripts/add_graphs/build.py` loads the pinned dataset, runs the extractor, and adds the `graph` column.
+  2. It writes the result **locally** (`data/mermaid-with-graphs/`: parquet, plus a CSV for browsing in a spreadsheet).
+  3. We review it locally (round-trip report, spot checks, §4a review) until it's good.
+  4. Upload it as a **new revision** of the HF dataset, then bump `revision:` in `configs/baseline.yaml`. Old revisions stay available, so baseline runs remain reproducible.
+- **Column format:** `graph` is a **JSON string**: `{"entities": [...], "relations": [...], "attrs": {...}}`. Each type has different fields, and a string works the same in parquet and CSV. Types without an extractor yet (sequence, class, …) get `null` until phase 2.
+- `--verify` (as in `clean_dataset`) rebuilds the column and fails unless it is identical to the published version.
 
 **Rules:**
 - **Unparseable model output** → empty graph, which scores 0 node/edge F1.
