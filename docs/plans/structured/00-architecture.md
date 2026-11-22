@@ -83,8 +83,12 @@ Graph:    diagram_type, attrs (e.g. direction), entities, relations
   1. `scripts/add_graphs/build.py` loads the pinned dataset, runs the extractor, and adds the `graph` column.
   2. It writes the result **locally** (`data/mermaid-with-graphs/`: parquet, plus a CSV for browsing in a spreadsheet).
   3. We review it locally (round-trip report, spot checks, §4a review) until it's good.
-  4. **Drop the 15 rows outside our 7 types** (pie 8, timeline 3, journey 2, kanban 2) and append them to the dataset's `dropped.jsonl` with the reason, as `clean_dataset` did. 9,361 → 9,346 rows.
-  5. Upload it as a **new revision** of the HF dataset, then bump `revision:` in `configs/baseline.yaml`. Old revisions stay available, so baseline runs remain reproducible.
+  4. **Freeze the split:** add a `split` column (`train`/`val`/`test`) holding each row's **current** assignment from `stratified_split` (`split_seed: 0`, 80/10/10). Without it, dropping or fixing even one row reshuffles that whole type (each type is shuffled as a list) and the test set changes.
+     - **Loader:** new config field `data.datasets[].split_field: split`. When set, `registry.py` reads the column instead of calling `stratified_split`.
+     - **Check:** the frozen column must reproduce today's split exactly (934 test rows, same IDs), so baseline numbers stay comparable.
+     - **Later drops** (§4a) remove rows without moving any others between splits.
+  5. **Drop the 15 rows outside our 7 types** (pie 8, timeline 3, journey 2, kanban 2) and append them to the dataset's `dropped.jsonl` with the reason, as `clean_dataset` did. 9,361 → 9,346 rows.
+  6. Upload it as a **new revision** of the HF dataset, then bump `revision:` in `configs/baseline.yaml`. Old revisions stay available, so baseline runs remain reproducible.
 - **Column format:** `graph` is a **JSON string**: `{"entities": [...], "relations": [...], "attrs": {...}}`. Each type has different fields, and a string works the same in parquet and CSV. Types without an extractor yet (sequence, class, …) get `null` until phase 2.
 - `--verify` (as in `clean_dataset`) rebuilds the column and fails unless it is identical to the published version.
 
@@ -98,7 +102,7 @@ The parser can't be wrong relative to the code, but the **code can be wrong rela
 1. **Free first pass:** check whether the existing judge's scores on references (`scripts/judge.py --refs-as-preds`) already flag the bad pairs.
 2. **Claude review:** Claude compares each description with its extracted graph and **flags** mismatches with a reason. It doesn't rewrite the code itself, which would bias the data toward Claude's style. Haiku with the Batch API, a few dollars for ~9.4k rows.
 3. **Human check:** a person spot-checks ~50 flagged examples to measure how often a flag is a real mismatch.
-4. **Fix or drop** confirmed mismatches in **train/val only**. Test stays fixed so baseline numbers stay comparable. If test must change, publish a new dataset version and rerun the baseline once.
+4. **Fix or drop** confirmed mismatches in **train/val only**. This is safe only once the `split` column is frozen (§4, step 4). Test stays fixed so baseline numbers stay comparable. If test must change, publish a new dataset version and rerun the baseline once.
 5. **Publish** the cleaned data as a new pinned revision of `MermaidDatasetFixed`, with the flag list committed for traceability.
 
 ### 4b. Other diagram types (phase 2)
