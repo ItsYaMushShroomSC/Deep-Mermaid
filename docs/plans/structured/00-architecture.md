@@ -30,8 +30,7 @@ description ──► Qwen3-Embedding (frozen, cached) ──► H ∈ R^{S×102
 
 - Graphs are small, so **N = 32 queries** covers everything (max ≈ 24 nodes). Pairwise head is 32×32 = 1,024 pairs: cheap.
 - **Mindmap is too small to train on alone.**
-  - **Decided:** find more **real** mindmap data and consolidate it into our HF dataset, still training one model on flowcharts + mindmaps together.
-  - Synthetic mindmaps only as a fallback if not enough real data turns up. See §4c.
+  - **Decided:** generate **synthetic** mindmaps (~1,000) for training, still training one model on flowcharts + mindmaps together. A search found too little real data. See §4c.
 
 ## 3. Graph schema (unified)
 
@@ -120,16 +119,34 @@ The schema covers them, but some carry information that doesn't fit a plain grap
 
 How well these fit is itself a result for the paper.
 
-### 4c. Adding more mindmap data
-1. **Find sources:** public text → Mermaid mindmap datasets. Each needs a description plus code, or code we can write a description for. Check the license.
-2. **Normalize** each source to our columns (`prompt`, `output`, `diagram_type`) and add a **`source` column**, so results can be broken down by origin.
-3. **Clean** with the same pipeline as `clean_dataset`: validator, rule fixes, drop what still fails, log drops in `dropped.jsonl`.
-4. **Dedupe** against existing rows, exact and near-duplicate, so no copy lands in both train and test.
-5. **Split new rows:** they get their own seeded 80/10/10 split. Existing rows keep their frozen `split`, so the original 934 test rows stay comparable. Report the test score on both the original rows and the original + new rows.
-6. **Style check:** if new descriptions read very differently from ours (length, wording), note it. The test breakdown by `source` will show it.
-7. Goes into the same new dataset revision as the `graph` column (§4).
+### 4c. Synthetic mindmap data
 
-**Open:** where to look and how many rows to aim for (target: at least ~1,000 mindmaps).
+**Why synthetic:** a search of public datasets (2026-11-21) found almost no usable real data:
+
+| Dataset | Mindmaps | Notes |
+|---|---|---|
+| `injaeryou/mermaid_samples_13k` | 307 unique, 173 not in ours | code only, no descriptions |
+| `Celiadraw/text-to-mermaid-2` | 6 | same author as our source, likely duplicates |
+| `mrdayl/Mermaid` | 3 | — |
+| `ali-thowfeek/text-to-mermaid`, `bucaro/mermaid_code`, `dshut002/Mermaid_LLAMA` | 0 | — |
+| `shareAI/doc2markmap` | ~1,250 trees | Chinese articles → outlines, poor fit |
+
+**Pipeline** (`scripts/synth_mindmaps/`):
+1. **Generate trees + descriptions with Claude.** Each call returns a topic, a tree of labels (JSON), and a description in the style of our real prompts.
+   - **Few-shot examples come from the real train split only**, never val/test.
+   - **Shape targets match the real data:** depth 2–4, ~3–5 branches, ~15–25 nodes, with some variation. Topics vary across domains, with no repeats.
+   - Some node shapes (round, square, circle, cloud, bang, hexagon) at about the real rate.
+2. **Render** each tree to Mermaid with our rule-based renderer (§4), so the code is valid by construction. Then run the validator anyway.
+3. **Check** that the description mentions the root and most branch labels. Drop near-duplicates (of each other and of real rows).
+4. **Store** in the HF dataset with `source: synthetic`, plus the generator model and prompt version.
+5. **Train split only.** Val/test mindmaps stay real (the 14 original test rows), so mindmap scores measure real data.
+6. **Human check:** spot-check ~50 generated examples before training.
+
+**Optional:** the 173 code-only mindmaps from `injaeryou/mermaid_samples_13k`. Same flow, with Claude writing only the description (`source: injaeryou`). Check the license first.
+
+**Target:** ~1,000 synthetic mindmaps (~7× the real ones). Test: does adding them improve the real mindmap test score?
+
+**Synthetic flowcharts:** not planned. 5,300 real ones are enough.
 
 ## 5. Structural prediction module
 
@@ -196,7 +213,7 @@ These back the paper's "diagnose structure vs. syntax errors separately" claim, 
 
 ## 10. Open questions
 
-- ~~**Q1. Mindmap data.**~~ **Decided:** find and consolidate more real mindmap data (§4c); synthetic only as a fallback.
+- ~~**Q1. Mindmap data.**~~ **Decided:** ~1,000 synthetic mindmaps for training only; real data was too scarce (§4c).
 - ~~**Q2. Bottleneck strictness.**~~ **Decided:** strict (graph only). Description access is deferred to issue #20.
 - **Q3. Is the learned renderer worth it?** For flowcharts and mindmaps the rule-based renderer is likely ~100% valid. The learned renderer matters more for later types and for style. Revisit with issue #21 (predicted graph + rule-based renderer may beat the full model on these two types).
 - ~~**Q4. Canonicalized IDs.**~~ **Decided:** rename to `n0, n1, …`; text metrics on renamed code for all models (§6).
