@@ -29,7 +29,9 @@ description ──► Qwen3-Embedding (frozen, cached) ──► H ∈ R^{S×102
 | mindmap | **135** | 21 / 21 / 25 | ~14 test examples |
 
 - Graphs are small, so **N = 32 queries** covers everything (max ≈ 24 nodes). Pairwise head is 32×32 = 1,024 pairs: cheap.
-- **Mindmap is too small to train on alone.** See open question Q1.
+- **Mindmap is too small to train on alone.**
+  - **Decided:** find more **real** mindmap data and consolidate it into our HF dataset, still training one model on flowcharts + mindmaps together.
+  - Synthetic mindmaps only as a fallback if not enough real data turns up. See §4c.
 
 ## 3. Graph schema (unified)
 
@@ -118,6 +120,17 @@ The schema covers them, but some carry information that doesn't fit a plain grap
 
 How well these fit is itself a result for the paper.
 
+### 4c. Adding more mindmap data
+1. **Find sources:** public text → Mermaid mindmap datasets. Each needs a description plus code, or code we can write a description for. Check the license.
+2. **Normalize** each source to our columns (`prompt`, `output`, `diagram_type`) and add a **`source` column**, so results can be broken down by origin.
+3. **Clean** with the same pipeline as `clean_dataset`: validator, rule fixes, drop what still fails, log drops in `dropped.jsonl`.
+4. **Dedupe** against existing rows, exact and near-duplicate, so no copy lands in both train and test.
+5. **Split new rows:** they get their own seeded 80/10/10 split. Existing rows keep their frozen `split`, so the original 934 test rows stay comparable. Report the test score on both the original rows and the original + new rows.
+6. **Style check:** if new descriptions read very differently from ours (length, wording), note it. The test breakdown by `source` will show it.
+7. Goes into the same new dataset revision as the `graph` column (§4).
+
+**Open:** where to look and how many rows to aim for (target: at least ~1,000 mindmaps).
+
 ## 5. Structural prediction module
 
 - **Input memory:** H (cached) + a type embedding τ prepended as one extra memory token.
@@ -175,7 +188,7 @@ How well these fit is itself a result for the paper.
 
 ## 10. Open questions
 
-- **Q1. Mindmap data (135 rows).** Options: train jointly with flowcharts and report mindmap as a transfer result; generate synthetic mindmaps (render random trees + LLM-written descriptions); or find another dataset. Recommendation: joint training + a few hundred synthetic examples.
+- ~~**Q1. Mindmap data.**~~ **Decided:** find and consolidate more real mindmap data (§4c); synthetic only as a fallback.
 - ~~**Q2. Bottleneck strictness.**~~ **Decided:** strict (graph only). Description access is deferred to issue #20.
 - **Q3. Is the learned renderer worth it?** For flowcharts and mindmaps the rule-based renderer is likely ~100% valid. The learned renderer matters more for later types and for style. Expect setup B to beat C on these two types; decide how to frame that.
 - ~~**Q4. Canonicalized IDs.**~~ **Decided:** rename to `n0, n1, …`; text metrics on renamed code for all models (§6).
