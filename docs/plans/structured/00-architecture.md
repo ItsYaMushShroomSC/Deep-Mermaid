@@ -19,7 +19,7 @@ description ──► Qwen3-Embedding (frozen, cached) ──► H ∈ R^{S×102
                      Graph encoder (2–3 layers) ──► Graph-to-Mermaid decoder (current baseline decoder) ──► code
 ```
 
-The graph is a **discrete bottleneck**: the renderer sees only G (plus τ), not the text. That is what makes "structure errors vs. syntax errors" separable (§7).
+**Decided: strict bottleneck.** The graph is a **discrete bottleneck**: the renderer sees only G (plus τ), never the description. That is what makes "structure errors vs. syntax errors" separable (§8). A renderer that also sees the description is a stretch experiment, tracked in issue #20.
 
 ## 2. Data sizes (MermaidDatasetFixed)
 
@@ -158,7 +158,8 @@ How well these fit is itself a result for the paper.
 - **New graph metrics** (Hungarian-matched, ID-invariant): node F1 (label exact + fuzzy chrF), shape accuracy, edge F1 (direction + kind), edge-label accuracy, exact-graph match, and **tree-edit accuracy for mindmaps**.
 - Graph metrics are also computed on **baseline outputs** (via `extract.py`), so baseline vs. structured is a fair structural comparison.
 - Plus all existing metrics: validity, type accuracy, BLEU/chrF, LLM judge.
-- Ablations: renderer with text access; no type conditioning; N ∈ {16, 32, 64}.
+- Ablations: no type conditioning; N ∈ {16, 32, 64}.
+- Stretch, if time allows: renderer with description access (issue #20).
 
 ## 9. Proposed PRs (each with its own plan PR first)
 
@@ -171,6 +172,6 @@ How well these fit is itself a result for the paper.
 ## 10. Open questions
 
 - **Q1. Mindmap data (135 rows).** Options: train jointly with flowcharts and report mindmap as a transfer result; generate synthetic mindmaps (render random trees + LLM-written descriptions); or find another dataset. Recommendation: joint training + a few hundred synthetic examples.
-- **Q2. Bottleneck strictness.** Should the renderer also see the text? Strict (graph only) is cleaner for the paper; text access will likely score higher. Recommendation: strict as the main model, text access as an ablation.
+- ~~**Q2. Bottleneck strictness.**~~ **Decided:** strict (graph only). Description access is deferred to issue #20.
 - **Q3. Is the learned renderer worth it?** For flowcharts and mindmaps the rule-based renderer is likely ~100% valid. The learned renderer matters more for later types and for style. Expect setup B to beat C on these two types; decide how to frame that.
 - **Q4. Canonicalized IDs** change chrF/BLEU for everyone. OK to report metrics on canonicalized references (raw-reference numbers in the appendix)?
