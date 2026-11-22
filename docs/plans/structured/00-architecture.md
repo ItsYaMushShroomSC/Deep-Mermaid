@@ -83,7 +83,8 @@ Graph:    diagram_type, attrs (e.g. direction), entities, relations
   1. `scripts/add_graphs/build.py` loads the pinned dataset, runs the extractor, and adds the `graph` column.
   2. It writes the result **locally** (`data/mermaid-with-graphs/`: parquet, plus a CSV for browsing in a spreadsheet).
   3. We review it locally (round-trip report, spot checks, §4a review) until it's good.
-  4. Upload it as a **new revision** of the HF dataset, then bump `revision:` in `configs/baseline.yaml`. Old revisions stay available, so baseline runs remain reproducible.
+  4. **Drop the 15 rows outside our 7 types** (pie 8, timeline 3, journey 2, kanban 2) and append them to the dataset's `dropped.jsonl` with the reason, as `clean_dataset` did. 9,361 → 9,346 rows.
+  5. Upload it as a **new revision** of the HF dataset, then bump `revision:` in `configs/baseline.yaml`. Old revisions stay available, so baseline runs remain reproducible.
 - **Column format:** `graph` is a **JSON string**: `{"entities": [...], "relations": [...], "attrs": {...}}`. Each type has different fields, and a string works the same in parquet and CSV. Types without an extractor yet (sequence, class, …) get `null` until phase 2.
 - `--verify` (as in `clean_dataset`) rebuilds the column and fails unless it is identical to the published version.
 
