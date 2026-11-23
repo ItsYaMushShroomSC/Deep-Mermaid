@@ -1,0 +1,16 @@
+# PyTorch is already installed in SageMaker
+transformers>=4.56,<5
+accelerate>=0.33
+datasets>=2.20,<4
+huggingface_hub>=0.30,<1
+numpy>=1.26,<2
+pyarrow>=18,<26
+
+sacrebleu>=2.4
+anthropic==2.3.0
+pydantic>=2.0
+pyyaml>=6.0
+wandb>=0.17
+tensorboard>=2.16
+pytest>=8.0
+boto3>=1.34
