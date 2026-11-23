@@ -11,14 +11,14 @@ LLM judge (Claude API; see judge.py):
 
 from deep_mermaid.eval.agreement import agreement, spearman
 from deep_mermaid.eval.judge import (
-    ClaudeJudge, CostEstimate, Judge, JudgeRecord, Judgment, format_summary, summarize,
+    ClaudeJudge, CostEstimate, Judge, JudgeRecord, JudgeRun, Judgment, format_summary, run_judge, summarize,
 )
 from deep_mermaid.eval.judge_prompt import PROMPT_VERSION, JudgeScores
 from deep_mermaid.eval.mermaid_validity import ValidatorError, ValidityResult, validate_mermaid
 from deep_mermaid.eval.metrics import compute_metrics, exact_match, format_table
 
 __all__ = [
-    "PROMPT_VERSION", "ClaudeJudge", "CostEstimate", "Judge", "JudgeRecord", "JudgeScores", "Judgment",
+    "PROMPT_VERSION", "ClaudeJudge", "CostEstimate", "Judge", "JudgeRecord", "JudgeRun", "JudgeScores", "Judgment",
     "ValidatorError", "ValidityResult", "agreement", "compute_metrics", "exact_match", "format_summary",
-    "format_table", "spearman", "summarize", "validate_mermaid",
+    "format_table", "run_judge", "spearman", "summarize", "validate_mermaid",
 ]
