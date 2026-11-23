@@ -27,11 +27,29 @@ WEIGHTS = "model.safetensors"
 TRAIN_STATE = "train_state.pt"
 
 
+
 def _swap_in(tmp: Path, final: Path) -> None:
+    """Replace a checkpoint, retaining the previous one during the swap."""
     old = final.with_name(final.name + ".old")
+
+    # Remove a stale backup left by an earlier interrupted save.
+    # The current final/ checkpoint is still intact here.
+    if old.exists():
+        shutil.rmtree(old)
+
+    # Preserve the previous complete checkpoint until the new one is installed.
     if final.exists():
         final.rename(old)
-    tmp.rename(final)
+
+    try:
+        tmp.rename(final)
+    except Exception:
+        # Restore the previous checkpoint if installing the new one fails.
+        if old.exists() and not final.exists():
+            old.rename(final)
+        raise
+
+    # New checkpoint is now in place.
     if old.exists():
         shutil.rmtree(old)
 
