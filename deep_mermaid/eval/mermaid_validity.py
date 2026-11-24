@@ -20,6 +20,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 class ValidityResult:
     valid: bool
     error: str | None  # first line of the parser error; None when valid
+    detected_type: str | None = None  # Mermaid's own diagramType (e.g. "flowchart-v2"); None when invalid
 
 
 class ValidatorError(RuntimeError):
@@ -71,5 +72,6 @@ def validate_mermaid(codes: list[str], validator_dir: str | Path = DEFAULT_VALID
             raise ValidatorError(f"validator wrote a non-JSON line: {ln[:200]!r}") from e
         if out.get("id") != i:
             raise ValidatorError(f"validator result {i} has id {out.get('id')!r}")
-        results.append(ValidityResult(valid=bool(out["valid"]), error=out.get("error")))
+        results.append(ValidityResult(valid=bool(out["valid"]), error=out.get("error"),
+                                      detected_type=out.get("type")))
     return results
