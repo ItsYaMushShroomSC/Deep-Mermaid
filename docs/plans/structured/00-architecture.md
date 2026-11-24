@@ -126,6 +126,8 @@ The parser can't be wrong relative to the code, but the **code can be wrong rela
 
 ### 4c. Full dataset: frozen split, added data, synthetic mindmaps (PR 1)
 
+> **Updated in [01-dataset.md](01-dataset.md):** new sources (ali-thowfeek, Lucas, CoreFidelity, Jeronimo; not Celiadraw-2), an LLM prompt-normalization pass, a 5,000-row cap per type, and no synthetic data for any type. Where they differ, 01-dataset.md wins.
+
 **Goal: at least 1,000 rows per type**, using found real data first and synthetic data only where that isn't enough.
 
 **Step 1: freeze the split first, before any row is added or dropped.**
