@@ -115,8 +115,10 @@ The build prints this table per source, before and after each step, so reviewers
 ## 6. Open questions
 
 1. ~~**Gantt may land just under 1,000.**~~ **Decided:** accept whatever count gantt ends up with (~950–1,000). Gantt is a simple type, and we add no top-up and no synthetic rows.
-2. **Jeronimo has no license.** Is that OK for a class project if we credit it, or should we ask the author?
-3. **CoreFidelity is gated.** Anyone running `build.py` has to accept the terms on HF first. Should we document this in the README, or check in a cached copy?
+2. ~~**Jeronimo has no license.**~~ **Decided:** crediting it in the dataset card is enough.
+3. ~~**CoreFidelity is gated.**~~ **Decided:** document the access step, and don't check in a copy. `scripts/expand_dataset/README.md` explains it: request access on the dataset's HF page, accept the non-commercial terms, then `hf auth login`. If access is missing, `build.py` fails early with a clear message pointing to that README.
+
+All open questions are now resolved.
 
 ## 7. Cost and size
 
