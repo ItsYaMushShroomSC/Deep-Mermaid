@@ -171,24 +171,48 @@ def code_vocab(code: str) -> set[str]:
     return {w for w in out if w not in _MERMAID_WORDS and len(w) >= 3}
 
 
+def code_words(code: str) -> set[str]:
+    """Every lower-cased word in the code (identifiers split), including keywords and short words."""
+    out = set()
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9]*", code):
+        out.update(_split_ident(w))
+    return out
+
+
 def _stem(w: str) -> str:
     return w[:5] if len(w) > 5 else w
 
 
+_TYPE_WORDS = set("""graph flowchart sequencediagram classdiagram statediagram v2 erdiagram gantt mindmap
+participant actor class state title section dateformat root diagram""".split())
+
+
 def shared_names(prompt: str, code: str) -> int:
-    """How many distinct content words of the prompt also appear (by 5-letter stem) in the code."""
-    vstems = {_stem(v) for v in code_vocab(code)}
-    words = {w.lower() for w in re.findall(r"[A-Za-z]+", prompt)}
-    return len({w for w in words if len(w) >= 3 and w not in _STOP and _stem(w) in vstems})
+    """How many distinct content words of the prompt also appear (by 5-letter stem) in the code.
+    Identifiers are split on camelCase/_ on both sides; diagram-type keywords don't count."""
+    vstems = {_stem(v) for v in code_words(code) - _TYPE_WORDS if len(v) >= 3}
+    words = set()
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9]*", prompt):
+        words.update(_split_ident(w))
+    return len({w for w in words if len(w) >= 3 and w not in _STOP and w not in _TYPE_WORDS
+                and _stem(w) in vstems})
 
 
-def template_ngrams(prompts: list[str], n: int = 5, min_count: int = 20) -> set[str]:
-    """Word n-grams repeated at least ``min_count`` times: the source's template phrasing."""
+def _ngram_counts(prompts: list[str], n: int) -> Counter:
     c: Counter = Counter()
     for p in prompts:
         w = re.findall(r"[a-z]+", p.lower())
         c.update({" ".join(w[i:i + n]) for i in range(len(w) - n + 1)})
-    return {g for g, k in c.items() if k >= min_count}
+    return c
+
+
+def template_ngrams(prompts: list[str], n: int = 5, min_count: int = 20,
+                    allowed: list[str] | None = None, allowed_max: int = 2) -> set[str]:
+    """Word n-grams repeated at least ``min_count`` times: the source's template phrasing.
+    N-grams that occur more than ``allowed_max`` times in ``allowed`` (our own prompts) are
+    ordinary phrasing ("a state diagram for a"), not template, and are left out."""
+    ours = _ngram_counts(allowed or [], n)
+    return {g for g, k in _ngram_counts(prompts, n).items() if k >= min_count and ours[g] <= allowed_max}
 
 
 REWRITE_MIN_WORDS, REWRITE_MAX_WORDS = 14, 40  # accepted range = our prompts' p5..p99 (target 18-35)
@@ -205,7 +229,8 @@ def rewrite_problems(prompt: str, code: str, code_type: str, templates: set[str]
         probs.append(f"has {n} words; needs {REWRITE_MIN_WORDS}-{REWRITE_MAX_WORDS}")
     if code_type not in prompt_named_types(prompt):
         probs.append("does not name the diagram type")
-    vstems = {_stem(v) for v in code_vocab(code)}
+    all_words = code_words(code)
+    all_stems = {_stem(v) for v in all_words if len(v) >= 3}
     if shared_names(prompt, code) < 2:
         probs.append("mentions fewer than 2 names from the code")
     unknown = []
@@ -213,7 +238,7 @@ def rewrite_problems(prompt: str, code: str, code_type: str, templates: set[str]
         w = m.group(1)
         if w in _SENTENCE_START_OK:
             continue
-        if not all(_stem(p) in vstems for p in _split_ident(w)):
+        if not all((_stem(p) in all_stems) if len(p) >= 3 else (p in all_words) for p in _split_ident(w)):
             unknown.append(w)
     if unknown:
         probs.append(f"names not in the code: {', '.join(sorted(set(unknown))[:5])}")

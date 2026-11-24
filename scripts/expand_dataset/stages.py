@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import random
@@ -98,16 +99,11 @@ def fix_import(work: Path, out: Path, args) -> None:
 # ---------------------------------------------------------------- selection
 
 def pool_order(cands: list[dict]) -> list[dict]:
-    """Fill order: source priority, then a seeded shuffle within each source."""
-    by = defaultdict(list)
-    for c in cands:
-        by[c["source"]].append(c)
-    out = []
-    for s in PRIORITY:
-        rows = sorted(by[s], key=key)
-        random.Random(f"{SEED}:{s}").shuffle(rows)
-        out += rows
-    return out
+    """Fill order: source priority, then a seeded hash of the row key. A per-row hash (not a
+    shuffle) keeps everyone else's position when a row is added or removed upstream."""
+    rank = {s: i for i, s in enumerate(PRIORITY)}
+    return sorted(cands, key=lambda c: (rank[c["source"]],
+                                        hashlib.sha1(f"{SEED}:{key(c)}".encode()).hexdigest()))
 
 
 def rewrite_targets(ours: list[dict], cands: list[dict]) -> list[dict]:
@@ -171,7 +167,8 @@ def rewrite_export(work: Path, out: Path, args) -> None:
     ours = read_jsonl(work / "ours.jsonl")
     cands = read_jsonl(work / "candidates.jsonl")
     by_key = {key(c): c for c in cands}
-    templates = template_ngrams([c["prompt"] for c in cands if c["source"] == "jeronimo"])
+    templates = template_ngrams([c["prompt"] for c in cands if c["source"] == "jeronimo"],
+                                allowed=[r["prompt"] for r in ours])
     (work / "template_ngrams.txt").write_text("\n".join(sorted(templates)) + "\n")
     d = work / "rewrite"
     done = {r["key"]: r for r in read_jsonl(work / "rewrites.jsonl")}
@@ -209,44 +206,49 @@ def rewrite_export(work: Path, out: Path, args) -> None:
 
 
 def rewrite_import(work: Path, out: Path, args) -> None:
+    """Check the answers of every finished chunk not imported yet (safe to run repeatedly)."""
     d = work / "rewrite"
     rounds = _rounds(d)
     rd, attempt = rounds[-1], len(rounds)
     state = json.loads((rd / "state.json").read_text())
+    state.setdefault("imported", [])
     by_key = {key(c): c for c in read_jsonl(work / "candidates.jsonl")}
     templates = set((work / "template_ngrams.txt").read_text().split("\n")) - {""}
     done = {r["key"]: r for r in read_jsonl(work / "rewrites.jsonl")}
-    retry, missing_chunks = {}, []
+    waiting = []
     for name, ids in state["chunks"].items():
         f = rd / f"{name}.out.tsv"
-        answers = {}
-        if f.exists():
-            for line in f.read_text(encoding="utf-8").splitlines():
-                if "\t" in line:
-                    rid, text = line.split("\t", 1)
-                    answers[rid.strip()] = " ".join(text.split()).strip('"')
-        else:
-            missing_chunks.append(name)
+        if name in state["imported"]:
             continue
+        if not f.exists():
+            waiting.append(name)
+            continue
+        answers = {}
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if "\t" in line:
+                rid, text = line.split("\t", 1)
+                answers[rid.strip()] = " ".join(text.split()).strip('"')
         for rid, k in ids.items():
-            c = by_key[k]
+            c = by_key.get(k)
+            if c is None:  # row no longer a candidate after a re-run of collect
+                continue
             text = answers.get(rid, "")
             probs = rewrite_problems(text, c["output"], c["diagram_type"], templates) if text else ["gave no answer"]
             if not probs:
                 done[k] = {"key": k, "prompt": text, "attempts": attempt}
             elif attempt < 2:
-                retry[k] = probs
+                state["retry"][k] = probs
             else:
                 done[k] = {"key": k, "prompt": None, "attempts": attempt, "problems": probs}
-    if missing_chunks:
-        sys.exit(f"missing answers for {missing_chunks}; finish those agents first (nothing imported)")
-    state["retry"] = retry
+        state["imported"].append(name)
     (rd / "state.json").write_text(json.dumps(state, indent=1))
     write_jsonl(work / "rewrites.jsonl", list(done.values()))
     ok = sum(bool(r["prompt"]) for r in done.values())
-    print(f"round {attempt}: {ok} rewrites accepted so far, {len(retry)} to retry"
-          + (" (run rewrite-export again)" if retry else ""),
-          f"; {sum(r['prompt'] is None for r in done.values())} failed for good")
+    print(f"round {attempt}: {len(state['imported'])}/{len(state['chunks'])} chunks imported; {ok} rewrites "
+          f"accepted in total; {len(state['retry'])} to retry; {sum(r['prompt'] is None for r in done.values())} "
+          f"failed for good" + (f"; waiting for {len(waiting)} chunks" if waiting else ""))
+    if not waiting and state["retry"] and attempt < 2:
+        print("all chunks in: run rewrite-export for the retry round")
 
 
 # ---------------------------------------------------------------- finalize
