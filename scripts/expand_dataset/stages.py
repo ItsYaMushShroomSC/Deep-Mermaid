@@ -19,7 +19,8 @@ from deep_mermaid.eval.mermaid_validity import validate_mermaid
 
 REWRITE_PROMPT_VERSION = "v1"
 NEAR_DUP_PROMPT = 0.92   # cosine of Qwen3-Embedding prompt vectors vs val/test prompts
-RESERVE = 0.15           # extra rows rewritten for capped types, to refill rewrite/leakage drops
+RESERVE = 0.10           # extra rows rewritten, to refill rewrite/leakage drops
+SOURCE_LIMIT = {"jeronimo": 1000}  # max added rows per type from a source (templated; costly to rewrite)
 INSTRUCT_PREFIX = "Instruct: Describe a Mermaid diagram to generate\nQuery:"
 
 TYPE_NAMES = {"sequenceDiagram": "sequence diagram", "classDiagram": "class diagram",
@@ -106,19 +107,29 @@ def pool_order(cands: list[dict]) -> list[dict]:
                                         hashlib.sha1(f"{SEED}:{key(c)}".encode()).hexdigest()))
 
 
-def rewrite_targets(ours: list[dict], cands: list[dict]) -> list[dict]:
-    """Rows to rewrite: those needing it among each type's first need*(1+RESERVE) rows in fill order."""
+def _fill(ours: list[dict], rows: list[dict], slack: float = 0.0) -> list[dict]:
+    """Take rows in order, up to CAP per type (ours included) and SOURCE_LIMIT per (type, source)."""
     have = Counter(r["diagram_type"] for r in ours)
-    taken = Counter()
+    room = {t: math.ceil((CAP - have[t]) * (1 + slack)) for t in ALL_TYPES}
+    per_src = Counter()
     out = []
-    for c in pool_order(cands):
-        t = c["diagram_type"]
-        if taken[t] >= math.ceil((CAP - have[t]) * (1 + RESERVE)):
+    for c in rows:
+        t, s = c["diagram_type"], c["source"]
+        lim = SOURCE_LIMIT.get(s)
+        if room[t] <= 0 or (lim is not None and per_src[(t, s)] >= math.ceil(lim * (1 + slack))):
             continue
-        taken[t] += 1
-        if needs_rewrite(c["prompt"], c["source"]):
-            out.append(c)
+        room[t] -= 1
+        per_src[(t, s)] += 1
+        out.append(c)
     return out
+
+
+def rewrite_targets(ours: list[dict], cands: list[dict], accepted: set[str] = frozenset()) -> list[dict]:
+    """Rows to rewrite: those needing it among the rows _fill would use, plus RESERVE.
+    Rows that already have an accepted rewrite go first, so earlier work is reused."""
+    order = sorted(pool_order(cands), key=lambda c: key(c) not in accepted)  # stable: keeps pool order
+    order = sorted(order, key=lambda c: PRIORITY.index(c["source"]))
+    return [c for c in _fill(ours, order, RESERVE) if needs_rewrite(c["prompt"], c["source"])]
 
 
 # ---------------------------------------------------------------- rewrite
@@ -173,11 +184,15 @@ def rewrite_export(work: Path, out: Path, args) -> None:
     d = work / "rewrite"
     done = {r["key"]: r for r in read_jsonl(work / "rewrites.jsonl")}
     prev = _rounds(d)
-    if prev:
-        state = json.loads((prev[-1] / "state.json").read_text())
-        todo = {k: fb for k, fb in state["retry"].items() if k not in done}
-    else:
-        todo = {key(c): None for c in rewrite_targets(ours, cands) if key(c) not in done}
+    accepted = {k for k, r in done.items() if r["prompt"]}
+    needed = {key(c) for c in rewrite_targets(ours, cands, accepted)}
+    retry = {}
+    for rd0 in prev:
+        st = json.loads((rd0 / "state.json").read_text())
+        retry.update(st["retry"])
+        retry = {k: v for k, v in retry.items() if k not in done}
+    # needed rows: with feedback if a previous answer was rejected, else fresh
+    todo = {k: retry.get(k) for k in sorted(needed) if k not in done}
     if not todo:
         print("nothing to rewrite")
         return
@@ -217,14 +232,14 @@ def rewrite_import(work: Path, out: Path, args) -> None:
     done = {r["key"]: r for r in read_jsonl(work / "rewrites.jsonl")}
     waiting = []
     for name, ids in state["chunks"].items():
-        f = rd / f"{name}.out.tsv"
         if name in state["imported"]:
             continue
-        if not f.exists():
+        files = sorted(rd.glob(f"{name}.out.tsv")) + sorted(rd.glob(f"{name}.part*.tsv"))
+        if not files or not (rd / f"{name}.done").exists() and not (rd / f"{name}.out.tsv").exists():
             waiting.append(name)
             continue
         answers = {}
-        for line in f.read_text(encoding="utf-8").splitlines():
+        for line in (ln for f in files for ln in f.read_text(encoding="utf-8").splitlines()):
             if "\t" in line:
                 rid, text = line.split("\t", 1)
                 answers[rid.strip()] = " ".join(text.split()).strip('"')
@@ -236,8 +251,8 @@ def rewrite_import(work: Path, out: Path, args) -> None:
             probs = rewrite_problems(text, c["output"], c["diagram_type"], templates) if text else ["gave no answer"]
             if not probs:
                 done[k] = {"key": k, "prompt": text, "attempts": attempt}
-            elif attempt < 2:
-                state["retry"][k] = probs
+            elif k not in state["feedback"] or not state["feedback"][k]:
+                state["retry"][k] = probs  # first rejection: one more try with the reasons
             else:
                 done[k] = {"key": k, "prompt": None, "attempts": attempt, "problems": probs}
         state["imported"].append(name)
@@ -313,15 +328,8 @@ def finalize(work: Path, out: Path, args) -> None:
             kept_pool.append(row)
         near.append((b, row["prompt"], vt[a]["prompt"]))
 
-    # Cap and fill.
-    have = Counter(r["diagram_type"] for r in ours)
-    added = []
-    for row in kept_pool:
-        t = row["diagram_type"]
-        if have[t] >= CAP:
-            continue
-        have[t] += 1
-        added.append({**row, "split": "train", "source_row": None})
+    # Cap and fill (pool order; SOURCE_LIMIT per type and source).
+    added = [{**row, "split": "train", "source_row": None} for row in _fill(ours, kept_pool)]
 
     final = [{**r, "prompt_original": None, "prompt_rewritten": False, "rewrite_model": None,
               "rewrite_prompt_version": None} for r in ours] + added
