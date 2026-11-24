@@ -15,12 +15,12 @@ pytest                 # run the test suite
 ```
 
 ### Dataset access
-We train on [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed), a cleaned copy of `Celiadraw/text-to-mermaid` in which every diagram parses with Mermaid 12.3.0. It also stores each diagram's type in a `diagram_type` column. The repo is **private**, so to load it:
+We train on [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed) (tag `v3`, pinned in `configs/baseline.yaml`): 17,375 text-to-Mermaid pairs for 7 diagram types, in which every diagram parses with Mermaid 12.3.0. It is a cleaned copy of `Celiadraw/text-to-mermaid` plus real rows from four more public datasets for the non-flowchart types. It stores each diagram's type in `diagram_type` and a frozen train/val/test assignment in `split` (15,507 / 934 / 934). The repo is **private**, so to load it:
 1. Join the `Deep-Mermaid-SCJ` organization on Hugging Face.
 2. Create a **Read** token at huggingface.co/settings/tokens.
 3. Run `hf auth login` (in the venv) and paste the token there. Don't paste it anywhere else.
 
-How the copy was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/).
+How it was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/) (the cleaned Celiadraw rows) and [scripts/expand_dataset/](scripts/expand_dataset/) (the added sources, frozen split and prompt rewrites).
 
 ### Evaluation tools
 The Mermaid syntax validator needs Node ≥ 22.12:

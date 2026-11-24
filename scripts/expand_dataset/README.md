@@ -2,6 +2,22 @@
 
 Builds the next revision of [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed): our 9,346 cleaned rows plus found real data for sequence, class, state, ER, gantt and mindmap. Plan and decisions: [docs/plans/structured/01-dataset.md](../../docs/plans/structured/01-dataset.md). The per-type counts are in `summary.md`, which the build writes.
 
+## Published: v3
+
+Tag `v3`, commit `32e2d2315b295b11538ebc705c7063461f0f6613` (the previous release is tag `v2`). 17,375 rows: 15,507 train, 934 val, 934 test. 5,766 added prompts were rewritten.
+
+| type | ours | ali-thowfeek | Lucas | CoreFidelity | Jeronimo | total |
+|---|---|---|---|---|---|---|
+| flowchart | 5,300 | 0 | 0 | 0 | 0 | 5,300 |
+| sequenceDiagram | 1,303 | 706 | 639 | 157 | 1,000 | 3,805 |
+| classDiagram | 853 | 390 | 354 | 124 | 1,000 | 2,721 |
+| stateDiagram | 498 | 546 | 340 | 164 | 1,000 | 2,548 |
+| erDiagram | 685 | 234 | 273 | 97 | 1 | 1,290 |
+| gantt | 572 | 42 | 166 | 0 | 0 | 780 |
+| mindmap | 135 | 99 | 697 | 0 | 0 | 931 |
+
+Gantt and mindmap are under the 1,000 target; see the plan's §6.
+
 ## Sources (fill priority order)
 
 | Source | License | What we use |

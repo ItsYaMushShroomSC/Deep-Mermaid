@@ -107,6 +107,20 @@ Before dedupe, validation and length filtering, so the real numbers will be some
 
 The build prints this table per source, before and after each step, so reviewers can see where rows were lost.
 
+**Actual counts (published as tag `v3`, commit `32e2d23`):**
+
+| Type | Ours | + ali | + Lucas (en) | + Core | + Jeronimo | Total |
+|---|---|---|---|---|---|---|
+| flowchart | 5,300 | — | — | — | — | 5,300 |
+| sequence | 1,303 | 706 | 639 | 157 | 1,000 | 3,805 |
+| class | 853 | 390 | 354 | 124 | 1,000 | 2,721 |
+| state | 498 | 546 | 340 | 164 | 1,000 | 2,548 |
+| ER | 685 | 234 | 273 | 97 | 1 | 1,290 |
+| gantt | 572 | 42 | 166 | — | — | 780 ⚠️ |
+| mindmap | 135 | 99 | 697 | — | — | 931 ⚠️ |
+
+Splits: 15,507 train, 934 val, 934 test. Jeronimo is limited to 1,000 rows per type, so no type reached the 5,000 cap. The biggest loss was the prompt leakage check (cosine ≥ 0.92 to a val/test prompt), which dropped 719 rows across types.
+
 ## 5. After the build
 
 - **Retrain the baseline** on the new revision (§4c, "Baseline fairness"), so both models see the same data.
@@ -115,6 +129,7 @@ The build prints this table per source, before and after each step, so reviewers
 ## 6. Open questions
 
 1. ~~**Gantt may land just under 1,000.**~~ **Decided:** accept whatever count gantt ends up with (~950–1,000). Gantt is a simple type, and we add no top-up and no synthetic rows.
+   - **Outcome:** gantt landed at 780 and mindmap at 931, both lower than estimated, mostly because their formulaic prompts were often near-duplicates of val/test prompts. The team chose to publish as is, keep the 0.92 leakage threshold, and document the shortfall in the dataset card.
 2. ~~**Jeronimo has no license.**~~ **Decided:** crediting it in the dataset card is enough.
 3. ~~**CoreFidelity is gated.**~~ **Decided:** document the access step, and don't check in a copy. `scripts/expand_dataset/README.md` explains it: request access on the dataset's HF page, accept the non-commercial terms, then `hf auth login`. If access is missing, `build.py` fails early with a clear message pointing to that README.
 
