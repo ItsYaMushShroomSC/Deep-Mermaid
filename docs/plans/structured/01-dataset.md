@@ -4,7 +4,7 @@ Refines [00-architecture.md §4c](00-architecture.md). Steps 1–2 (freeze the s
 
 ## 1. Goal
 
-- Every non-flowchart type gets **≥ 1,000 rows**, and no type goes **over 5,000** (flowchart has 5,300).
+- Every non-flowchart type gets **≥ 1,000 rows** (gantt may land slightly under, which we accept), and no type goes **over 5,000** (flowchart has 5,300).
 - Every row passes the Mermaid 12.3 validator.
 - Added prompts read like ours: similar length and wording, no template phrasing.
 - Val/test stay exactly as they are today. Added rows go to **train only**.
@@ -22,7 +22,7 @@ We only add the **6 non-flowchart types** (sequence, class, state, ER, gantt, mi
 
 **Not used:**
 - `Celiadraw/text-to-mermaid-2`: `ali-thowfeek` is a cleaned version of it, so we take `ali-thowfeek` only.
-- `bucaro/mermaid_code`, `mrdayl/Mermaid`: kept as a top-up only if gantt ends up short (§6).
+- `bucaro/mermaid_code`, `mrdayl/Mermaid`: not needed (gantt's lower count is accepted, §6).
 
 Our current prompts for comparison: **p5 14 / p50 25 / p99 39 words**.
 
@@ -83,7 +83,7 @@ pie 8, timeline 3, journey 2, kanban 2.
 
 ### 3.8 No synthetic data
 - **Decided:** no synthetic rows for any type. §4c step 4 (synthetic mindmaps) is dropped.
-- If a type ends up just under 1,000 rows (most likely gantt), we either top it up with real rows from `bucaro/mermaid_code` / `mrdayl/Mermaid` or accept the lower count (§6).
+- If gantt ends up just under 1,000 rows, we accept it (§6, Q1).
 
 ### 3.9 Build, review, upload
 - Write locally to `data/mermaid-full/`: parquet, a CSV for browsing, `dropped.jsonl` (with a reason for each row), the mismatch list from §3.3 and a per-source summary.
@@ -114,7 +114,7 @@ The build prints this table per source, before and after each step, so reviewers
 
 ## 6. Open questions
 
-1. **Gantt may land just under 1,000** after cleaning. Should we top it up with real rows from `bucaro/mermaid_code` and `mrdayl/Mermaid`, or accept ~950? (No synthetic data either way.)
+1. ~~**Gantt may land just under 1,000.**~~ **Decided:** accept whatever count gantt ends up with (~950–1,000). Gantt is a simple type, and we add no top-up and no synthetic rows.
 2. **Jeronimo has no license.** Is that OK for a class project if we credit it, or should we ask the author?
 3. **CoreFidelity is gated.** Anyone running `build.py` has to accept the terms on HF first. Should we document this in the README, or check in a cached copy?
 
