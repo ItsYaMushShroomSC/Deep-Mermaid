@@ -22,6 +22,8 @@ for (const level of ["log", "info", "warn", "debug", "trace"]) {
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
 globalThis.window = dom.window;
 globalThis.document = dom.window.document;
+// Sequence `box` blocks call `new Option()` to parse colors when window.CSS is missing.
+globalThis.Option = dom.window.Option;
 
 const mermaid = (await import("mermaid")).default;
 mermaid.initialize({ startOnLoad: false, logLevel: "fatal" });

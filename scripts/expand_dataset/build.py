@@ -1,14 +1,18 @@
 """Build the full dataset (structured PR 1): our rows + found real data for the 6 non-flowchart types.
 
-    python scripts/expand_dataset/build.py collect            # deterministic: load, label, filter, validate, dedupe
-    python scripts/expand_dataset/build.py fix                # LLM syntax fixes for rows rules can't fix (Batch API)
-    python scripts/expand_dataset/build.py rewrite            # LLM prompt normalization (Batch API)
-    python scripts/expand_dataset/build.py finalize           # cap/fill, leakage check on prompts, write outputs
-    python scripts/expand_dataset/build.py finalize --verify  # rebuild and compare with the published revision
+    python scripts/expand_dataset/build.py collect          # deterministic: load, label, filter, validate, dedupe
+    python scripts/expand_dataset/build.py fix-export       # task file for a Haiku agent: rows rules can't fix
+    python scripts/expand_dataset/build.py fix-import       # validate its fixes (repeat export/import up to 3x)
+    python scripts/expand_dataset/build.py collect          # re-run so the accepted fixes are used
+    python scripts/expand_dataset/build.py rewrite-export   # chunk files for Haiku agents: prompt normalization
+    python scripts/expand_dataset/build.py rewrite-import   # check the answers (round 2 = rejected ones + reasons)
+    python scripts/expand_dataset/build.py finalize         # cap/fill, leakage check on prompts, write outputs
+    python scripts/expand_dataset/build.py finalize --verify --published-revision <sha>
 
 Plan: docs/plans/structured/01-dataset.md. Each stage reads the previous stage's files in --work.
-LLM responses are cached in --work, so re-running a stage never re-sends a request. The few
-accepted syntax fixes are committed next to this script (llm_fixes.jsonl) so `collect` is reproducible. Needs `npm ci` in tools/mermaid_validator.
+The LLM steps run as Claude Code subagents on Claude Haiku (one per task/chunk file); every answer
+is checked here before it is used. Accepted syntax fixes are committed next to this script
+(llm_fixes.jsonl), so `collect` reruns without an LLM. Needs `npm ci` in tools/mermaid_validator.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(ROOT / "scripts" / "clean_dataset"))
+sys.path.append(str(ROOT / "scripts" / "clean_dataset"))  # last: it has its own build.py
 
 from checks import code_vocab as checks_vocab  # noqa: E402
 from checks import (ADDED_TYPES, ALL_TYPES, ShingleIndex, code_key, is_dutch, mermaid_type,  # noqa: E402
@@ -237,7 +241,8 @@ def print_table(title: str, ours: list[dict], added: list[dict]) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("stage", choices=["detect-dutch", "collect", "fix", "rewrite", "finalize"])
+    ap.add_argument("stage", choices=["detect-dutch", "collect", "fix-export", "fix-import",
+                                       "rewrite-export", "rewrite-import", "finalize"])
     ap.add_argument("--work", default="data/mermaid-full/work")
     ap.add_argument("--out", default="data/mermaid-full")
     ap.add_argument("--verify", action="store_true",
@@ -252,7 +257,7 @@ def main() -> None:
         collect(work)
     else:
         import stages
-        getattr(stages, args.stage)(work, Path(args.out), args)
+        getattr(stages, args.stage.replace("-", "_"))(work, Path(args.out), args)
 
 
 if __name__ == "__main__":

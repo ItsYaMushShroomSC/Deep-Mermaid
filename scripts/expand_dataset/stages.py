@@ -12,8 +12,7 @@ from statistics import median
 
 from build import (CAP, MAX_SRC_LEN, OURS, PRIORITY, SEED, key, print_table, read_jsonl,  # noqa: F401
                    tokenizer, write_jsonl)
-from checks import ADDED_TYPES, ALL_TYPES, needs_rewrite, rewrite_problems, template_ngrams, word_count
-from llm import MODEL, custom_id, params, run_batch
+from checks import ADDED_TYPES, ALL_TYPES, needs_rewrite, prompt_named_types, rewrite_problems, template_ngrams, word_count
 
 from deep_mermaid.eval.mermaid_validity import validate_mermaid
 
@@ -27,48 +26,73 @@ TYPE_NAMES = {"sequenceDiagram": "sequence diagram", "classDiagram": "class diag
               "mindmap": "mind map", "flowchart": "flowchart"}
 
 # ---------------------------------------------------------------- fix
+# LLM steps run as Claude Code subagents on Claude Haiku (no API key needed): `*-export` writes
+# task files, a Haiku agent per file writes the answers next to it, `*-import` checks them.
 
-FIX_SYSTEM = """You fix Mermaid diagrams that fail to parse with Mermaid 12.3.
+MODEL = "claude-haiku-5-5 (Claude Code subagent)"
+FIXES_PATH = Path(__file__).resolve().parent / "llm_fixes.jsonl"
 
-Rules:
+FIX_RULES = """Fix Mermaid diagrams that fail to parse with Mermaid 12.3.
 - Make the smallest change that makes the diagram valid.
 - Keep the diagram type, every entity, every label and the structure.
-- Fix syntax only. Typical fixes: add missing ER cardinalities (default ||--o{), alias sequence
-  participants whose names contain spaces, quote labels with special characters, remove trailing ';'.
-- Reply with the fixed Mermaid code only: no explanation, no markdown fence."""
+- Fix syntax only. Typical fixes: add missing ER cardinalities (default ||--o{), quote multi-word
+  relationship labels, remove stray `end` lines, alias sequence participants whose names contain spaces.
+- Write only the fixed Mermaid code to the output file: no explanation, no markdown fence."""
 
 
-def _strip_fence(text: str) -> str:
+def _rounds(d: Path) -> list[Path]:
+    return sorted(p for p in d.glob("round_*") if p.is_dir())
+
+
+def fix_export(work: Path, out: Path, args) -> None:
+    d = work / "fix"
+    done = {r["key"]: r for r in read_jsonl(FIXES_PATH)}
+    prev = _rounds(d)
+    if prev:
+        state = json.loads((prev[-1] / "state.json").read_text())
+        todo = {k: v for k, v in state["retry"].items() if k not in done}
+    else:
+        todo = {key(r): {"code": r["output"], "error": r["error"]} for r in read_jsonl(work / "needs_fix.jsonl")
+                if key(r) not in done}
+    if not todo:
+        print("nothing to fix")
+        return
+    rd = (d / f"round_{len(prev) + 1}").resolve()
+    (rd / "out").mkdir(parents=True, exist_ok=True)
+    ids = {}
+    lines = [FIX_RULES, "", f"For each item N below, write the fixed code to {rd / 'out'}/N.mmd", ""]
+    for i, (k, v) in enumerate(sorted(todo.items())):
+        ids[f"{i:03d}"] = k
+        lines += [f"## Item {i:03d}", f"Parser error: {v['error']}", "```", v["code"], "```", ""]
+    (rd / "task.md").write_text("\n".join(lines))
+    (rd / "state.json").write_text(json.dumps({"ids": ids, "todo": todo, "retry": {}}, indent=1))
+    print(f"wrote {rd / 'task.md'} ({len(todo)} diagrams)")
+
+
+def fix_import(work: Path, out: Path, args) -> None:
     from deep_mermaid.data.preprocess import normalize_code
-    return normalize_code(text or "")
 
-
-def fix(work: Path, out: Path, args) -> None:
-    rows = read_jsonl(work / "needs_fix.jsonl")
-    fixes_path = Path(__file__).resolve().parent / "llm_fixes.jsonl"
-    done = {r["key"]: r for r in read_jsonl(fixes_path)}
-    todo = [r for r in rows if key(r) not in done]
-    print(f"{len(rows)} rows need a syntax fix; {len(todo)} not tried yet")
-    current = {key(r): (r["output"], r["error"]) for r in todo}
-    for attempt in (1, 2, 3):
-        if not current:
-            break
-        reqs = {custom_id(k, attempt): params(FIX_SYSTEM, f"Parser error: {err}\n\nDiagram:\n{code}", 8000, "low")
-                for k, (code, err) in current.items()}
-        res = run_batch(reqs, work / "llm_fix_responses.jsonl")
-        texts = {k: _strip_fence(res[custom_id(k, attempt)]["text"]) for k in current}
-        val = dict(zip(texts, validate_mermaid(list(texts.values()))))
-        nxt = {}
-        for k, v in val.items():
-            if v.valid:
-                done[k] = {"key": k, "output": texts[k], "attempts": attempt, "model": MODEL}
-            else:
-                nxt[k] = (texts[k] or current[k][0], v.error)
-        current = nxt
-    for k in current:
-        done[k] = {"key": k, "output": None, "attempts": 3, "model": MODEL}
-    write_jsonl(fixes_path, list(done.values()))
-    print(f"fixed {sum(bool(r['output']) for r in done.values())}/{len(done)}; re-run `collect` to use them")
+    rd = _rounds(work / "fix")[-1]
+    state = json.loads((rd / "state.json").read_text())
+    done = {r["key"]: r for r in read_jsonl(FIXES_PATH)}
+    answers = {}
+    for i, k in state["ids"].items():
+        f = rd / "out" / f"{i}.mmd"
+        answers[k] = normalize_code(f.read_text()) if f.exists() else ""
+    retry = {}
+    attempt = len(_rounds(work / "fix"))
+    for (k, code), v in zip(answers.items(), validate_mermaid(list(answers.values()))):
+        if v.valid:
+            done[k] = {"key": k, "output": code, "attempts": attempt, "model": MODEL}
+        elif attempt < 3:
+            retry[k] = {"code": code or state["todo"][k]["code"], "error": v.error}
+        else:
+            done[k] = {"key": k, "output": None, "attempts": attempt, "model": MODEL}
+    state["retry"] = retry
+    (rd / "state.json").write_text(json.dumps(state, indent=1))
+    write_jsonl(FIXES_PATH, list(done.values()))
+    print(f"round {attempt}: {sum(v['attempts'] == attempt and bool(v['output']) for v in done.values())} fixed, "
+          f"{len(retry)} to retry (run fix-export again)" + ("" if retry else "; now re-run `collect`"))
 
 
 # ---------------------------------------------------------------- selection
@@ -108,14 +132,17 @@ def few_shot(ours: list[dict]) -> str:
     parts = []
     for t in ALL_TYPES:
         rows = sorted((r for r in ours if r["split"] == "train" and r["diagram_type"] == t
-                       and 18 <= word_count(r["prompt"]) <= 35), key=lambda r: r["source_id"])
+                       and 18 <= word_count(r["prompt"]) <= 35
+                       and t in prompt_named_types(r["prompt"])), key=lambda r: r["source_id"])
         for r in rng.sample(rows, 2):
             parts.append(f"<example>\n<code>\n{r['output']}\n</code>\n<description>{r['prompt']}</description>\n</example>")
     return "\n".join(parts)
 
 
 def rewrite_system(ours: list[dict]) -> str:
-    return f"""You write the natural-language request for a Mermaid diagram dataset. Given the Mermaid code
+    return f"""# Rewrite instructions ({REWRITE_PROMPT_VERSION})
+
+You write the natural-language request for a Mermaid diagram dataset. Given the Mermaid code
 (and an original description, which may be too short, too long, templated, or even unrelated), write
 the one description a person would have typed to get exactly this diagram.
 
@@ -128,52 +155,98 @@ Style (match the examples):
 - No Mermaid syntax, no code, no markdown, no quotes around the answer.
 
 The code is the ground truth: if the original description disagrees with it, ignore the description.
-Reply with the description only.
+
+Output: for every item `## rNNNNN` in your chunk file, write one line `rNNNNN<TAB>description` to the
+output file named in your task (UTF-8, one line per item, a real tab character, no header, nothing else).
 
 Examples of the style, taken from the dataset:
 {few_shot(ours)}"""
 
 
-def rewrite(work: Path, out: Path, args) -> None:
+CHUNK = 200
+
+
+def rewrite_export(work: Path, out: Path, args) -> None:
+    """Write chunk files for Haiku agents: round 1 = all targets, later rounds = rejected answers + reasons."""
     ours = read_jsonl(work / "ours.jsonl")
     cands = read_jsonl(work / "candidates.jsonl")
-    targets = rewrite_targets(ours, cands)
+    by_key = {key(c): c for c in cands}
     templates = template_ngrams([c["prompt"] for c in cands if c["source"] == "jeronimo"])
     (work / "template_ngrams.txt").write_text("\n".join(sorted(templates)) + "\n")
-    system = rewrite_system(ours)
-    (work / f"rewrite_system_{REWRITE_PROMPT_VERSION}.txt").write_text(system)
-
+    d = work / "rewrite"
     done = {r["key"]: r for r in read_jsonl(work / "rewrites.jsonl")}
-    todo = {key(c): c for c in targets if key(c) not in done}
-    print(f"{len(targets)} rows to rewrite ({dict(Counter(c['source'] for c in targets))}); {len(todo)} not done yet")
-    feedback: dict[str, list[str]] = {}
-    for attempt in (1, 2):
-        if not todo:
-            break
-        reqs = {}
-        for k, c in todo.items():
-            user = (f"Diagram type: {TYPE_NAMES[c['diagram_type']]}\n\n<code>\n{c['output']}\n</code>\n\n"
-                    f"<original_description>{c['prompt']}</original_description>")
-            if k in feedback:
-                user += ("\n\nA previous answer was rejected because it " + "; ".join(feedback[k]) +
-                         ". Write a new description that fixes this.")
-            reqs[custom_id(k, attempt)] = params(system, user, 4000, "medium")
-        res = run_batch(reqs, work / "rewrite_responses.jsonl")
-        nxt = {}
-        for k, c in todo.items():
-            r = res[custom_id(k, attempt)]
-            text = " ".join((r["text"] or "").split()).strip('"')
-            probs = [r["error"]] if r["error"] else rewrite_problems(text, c["output"], c["diagram_type"], templates)
+    prev = _rounds(d)
+    if prev:
+        state = json.loads((prev[-1] / "state.json").read_text())
+        todo = {k: fb for k, fb in state["retry"].items() if k not in done}
+    else:
+        todo = {key(c): None for c in rewrite_targets(ours, cands) if key(c) not in done}
+    if not todo:
+        print("nothing to rewrite")
+        return
+    rd = (d / f"round_{len(prev) + 1}").resolve()
+    rd.mkdir(parents=True, exist_ok=True)
+    (d / f"instructions_{REWRITE_PROMPT_VERSION}.md").write_text(rewrite_system(ours))
+    keys = sorted(todo)
+    chunks = {}
+    for ci in range(0, len(keys), CHUNK):
+        name = f"chunk_{ci // CHUNK:03d}"
+        lines, ids = [], {}
+        for j, k in enumerate(keys[ci:ci + CHUNK]):
+            c = by_key[k]
+            rid = f"r{ci + j:05d}"
+            ids[rid] = k
+            lines += [f"## {rid}", f"Diagram type: {TYPE_NAMES[c['diagram_type']]}",
+                      f"Original description: {c['prompt']}"]
+            if todo[k]:
+                lines.append(f"Your previous answer was rejected because it {'; '.join(todo[k])}. "
+                             "Write a new description that fixes this.")
+            lines += ["```", c["output"], "```", ""]
+        (rd / f"{name}.md").write_text("\n".join(lines))
+        chunks[name] = ids
+    (rd / "state.json").write_text(json.dumps({"chunks": chunks, "feedback": todo, "retry": {}}, indent=1))
+    print(f"wrote {len(chunks)} chunks ({len(keys)} rows) to {rd}")
+
+
+def rewrite_import(work: Path, out: Path, args) -> None:
+    d = work / "rewrite"
+    rounds = _rounds(d)
+    rd, attempt = rounds[-1], len(rounds)
+    state = json.loads((rd / "state.json").read_text())
+    by_key = {key(c): c for c in read_jsonl(work / "candidates.jsonl")}
+    templates = set((work / "template_ngrams.txt").read_text().split("\n")) - {""}
+    done = {r["key"]: r for r in read_jsonl(work / "rewrites.jsonl")}
+    retry, missing_chunks = {}, []
+    for name, ids in state["chunks"].items():
+        f = rd / f"{name}.out.tsv"
+        answers = {}
+        if f.exists():
+            for line in f.read_text(encoding="utf-8").splitlines():
+                if "\t" in line:
+                    rid, text = line.split("\t", 1)
+                    answers[rid.strip()] = " ".join(text.split()).strip('"')
+        else:
+            missing_chunks.append(name)
+            continue
+        for rid, k in ids.items():
+            c = by_key[k]
+            text = answers.get(rid, "")
+            probs = rewrite_problems(text, c["output"], c["diagram_type"], templates) if text else ["gave no answer"]
             if not probs:
                 done[k] = {"key": k, "prompt": text, "attempts": attempt}
-            elif attempt == 1:
-                feedback[k], nxt[k] = probs, c
+            elif attempt < 2:
+                retry[k] = probs
             else:
                 done[k] = {"key": k, "prompt": None, "attempts": attempt, "problems": probs}
-        todo = nxt
+    if missing_chunks:
+        sys.exit(f"missing answers for {missing_chunks}; finish those agents first (nothing imported)")
+    state["retry"] = retry
+    (rd / "state.json").write_text(json.dumps(state, indent=1))
     write_jsonl(work / "rewrites.jsonl", list(done.values()))
     ok = sum(bool(r["prompt"]) for r in done.values())
-    print(f"rewrites: {ok} passed, {len(done) - ok} failed both attempts")
+    print(f"round {attempt}: {ok} rewrites accepted so far, {len(retry)} to retry"
+          + (" (run rewrite-export again)" if retry else ""),
+          f"; {sum(r['prompt'] is None for r in done.values())} failed for good")
 
 
 # ---------------------------------------------------------------- finalize

@@ -30,7 +30,12 @@ VALID = {
     "gantt": ("gantt\n    title Plan\n    dateFormat YYYY-MM-DD\n    section A\n"
               "    Task one :a1, 2026-01-01, 3d\n    Task two :after a1, 2d"),
     "mindmap": "mindmap\n  root((Project))\n    Goals\n      Ship\n    Risks",
+    # needs globalThis.Option in validate.mjs (box colors are parsed with `new Option()`)
+    "sequence-box": "sequenceDiagram\n    box Shop\n        participant A as App\n    end\n    A->>B: Hi",
 }
+
+DETECTED = {"flowchart": "flowchart-v2", "sequence": "sequence", "class": "classDiagram", "er": "er",
+            "state-v2": "stateDiagram", "gantt": "gantt", "mindmap": "mindmap"}
 
 INVALID = {
     "dangling arrow": "graph TD\n    A -->",
@@ -48,6 +53,8 @@ def test_valid_snippets(name):
     (r,) = validate_mermaid([VALID[name]], VALIDATOR_DIR)
     assert r.valid, f"{name}: {r.error}"
     assert r.error is None
+    if name in DETECTED:
+        assert r.detected_type == DETECTED[name]
 
 
 @pytest.mark.node
@@ -57,6 +64,7 @@ def test_invalid_snippets(name):
     (r,) = validate_mermaid([INVALID[name]], VALIDATOR_DIR)
     assert not r.valid
     assert r.error and "\n" not in r.error
+    assert r.detected_type is None
 
 
 @pytest.mark.node
