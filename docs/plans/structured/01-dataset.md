@@ -1,6 +1,6 @@
 # Plan for PR 1: Full dataset
 
-Refines [00-architecture.md §4c](00-architecture.md). Steps 1–2 (freeze the split, drop off-type rows) and step 5 (build, verify, upload) are unchanged. **Step 3 (sources) is replaced**, a **prompt-normalization pass is added**, and **step 4 (synthetic mindmaps) becomes a fallback** that is probably not needed.
+Refines [00-architecture.md §4c](00-architecture.md). Steps 1–2 (freeze the split, drop off-type rows) and step 5 (build, verify, upload) are unchanged. **Step 3 (sources) is replaced**, a **prompt-normalization pass is added**, and **step 4 (synthetic mindmaps) is dropped**: no synthetic data for any type.
 
 ## 1. Goal
 
@@ -81,9 +81,9 @@ pie 8, timeline 3, journey 2, kanban 2.
 - Each type is filled up to **5,000 rows total** (ours + added), in priority order: **`ali-thowfeek` → Lucas → CoreFidelity → Jeronimo**.
 - When a source would push a type over the cap, take a seeded random sample from it.
 
-### 3.8 Synthetic mindmaps (fallback only)
-- Only if mindmap is still under 1,000 after §3.3–3.7. Expected count before cleaning: ~1,190, so it is probably not needed.
-- If it is needed, follow §4c step 4, but generate only the shortfall.
+### 3.8 No synthetic data
+- **Decided:** no synthetic rows for any type. §4c step 4 (synthetic mindmaps) is dropped.
+- If a type ends up just under 1,000 rows (most likely gantt), we either top it up with real rows from `bucaro/mermaid_code` / `mrdayl/Mermaid` or accept the lower count (§6).
 
 ### 3.9 Build, review, upload
 - Write locally to `data/mermaid-full/`: parquet, a CSV for browsing, `dropped.jsonl` (with a reason for each row), the mismatch list from §3.3 and a per-source summary.
@@ -114,7 +114,7 @@ The build prints this table per source, before and after each step, so reviewers
 
 ## 6. Open questions
 
-1. **Gantt may land just under 1,000** after cleaning. Should we top it up from `bucaro/mermaid_code` and `mrdayl/Mermaid`, generate a few hundred synthetic rows, or accept ~950?
+1. **Gantt may land just under 1,000** after cleaning. Should we top it up with real rows from `bucaro/mermaid_code` and `mrdayl/Mermaid`, or accept ~950? (No synthetic data either way.)
 2. **Jeronimo has no license.** Is that OK for a class project if we credit it, or should we ask the author?
 3. **CoreFidelity is gated.** Anyone running `build.py` has to accept the terms on HF first. Should we document this in the README, or check in a cached copy?
 
