@@ -31,6 +31,23 @@ def _prepare(rows, spec: DatasetSpec, data_cfg: DataConfig, drops: dict) -> list
     return dedupe(exs, drops)
 
 
+def _frozen_split(rows, spec: DatasetSpec, data_cfg: DataConfig, drops: dict) -> dict[str, list[Example]]:
+    """Assign rows by their stored split column (PR 1: the split is frozen in the dataset)."""
+    groups: dict[str, list[dict]] = {s: [] for s in SPLITS}
+    for row in rows:
+        s = row.get(spec.split_field)
+        if s not in groups:
+            raise ValueError(f"{spec.name}: {spec.split_field}={s!r} is not one of {SPLITS}")
+        groups[s].append(row)
+    parts = {s: _prepare(groups[s], spec, data_cfg, drops) for s in SPLITS}
+    seen: dict[str, str] = {}
+    for s in SPLITS:
+        for ex in parts[s]:
+            if seen.setdefault(ex["id"], s) != s:
+                raise ValueError(f"{spec.name}: example {ex['id']} is in both {seen[ex['id']]} and {s}")
+    return parts
+
+
 def load_examples(
     data_cfg: DataConfig, row_loader: Optional[RowLoader] = None
 ) -> tuple[dict[str, list[Example]], dict[str, int]]:
@@ -51,7 +68,13 @@ def load_examples(
         if has_val != has_test:
             raise ValueError(f"{spec.name}: set both val and test splits, or neither (null -> auto split)")
 
-        if has_val:
+        if spec.split_field:
+            if has_val:
+                raise ValueError(f"{spec.name}: split_field and HF val/test splits are mutually exclusive")
+            parts = _frozen_split(row_loader(spec, spec.splits["train"]), spec, data_cfg, drops)
+            for s in SPLITS:
+                out[s].extend(parts[s])
+        elif has_val:
             for s in SPLITS:
                 out[s].extend(_prepare(row_loader(spec, spec.splits[s]), spec, data_cfg, drops))
         else:

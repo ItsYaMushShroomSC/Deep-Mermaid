@@ -103,3 +103,40 @@ def test_half_specified_splits_rejected():
     cfg = cfg_with(**{"data.datasets.0.splits": "{train: train, val: validation, test: null}"})
     with pytest.raises(ValueError, match="both val and test"):
         load_examples(cfg.data, fake_rows)
+
+
+# --- frozen split column (structured PR 1) ---
+
+def frozen_rows(spec, hf_split):
+    assert hf_split == "train"
+    rows = [dict(r) for r in ROWS]
+    for i, r in enumerate(rows):
+        r["split"] = ("val", "test", "train", "train")[i % 4]
+    return rows
+
+
+def test_split_field_reads_column():
+    cfg = cfg_with(**{"data.datasets.0.split_field": "split"})
+    splits, _ = load_examples(cfg.data, frozen_rows)
+    by_text = {ex["text"]: s for s, exs in splits.items() for ex in exs}
+    for i, r in enumerate(frozen_rows(None, "train")):
+        if "usecase" not in r["prompt"]:
+            assert by_text[r["prompt"]] == r["split"]
+
+
+def test_split_field_rejects_bad_value():
+    def bad(spec, hf_split):
+        rows = frozen_rows(spec, hf_split)
+        rows[0]["split"] = "dev"
+        return rows
+    with pytest.raises(ValueError, match="not one of"):
+        load_examples(cfg_with(**{"data.datasets.0.split_field": "split"}).data, bad)
+
+
+def test_split_field_rejects_cross_split_duplicate():
+    def dup(spec, hf_split):
+        rows = frozen_rows(spec, hf_split)
+        rows.append({**rows[0], "split": "train"})  # same (text, code) as a val row
+        return rows
+    with pytest.raises(ValueError, match="in both"):
+        load_examples(cfg_with(**{"data.datasets.0.split_field": "split"}).data, dup)

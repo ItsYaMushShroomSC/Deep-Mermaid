@@ -52,6 +52,7 @@ def make_cfg(tmp_path, *overrides):
         f"train.encoder_cache_dir={tmp_path / 'cache'}", "train.mixed_precision=no", "train.lr=3e-3",
         "train.gen_eval_samples=4", "wandb.log_model=false", f"eval.validator_dir={tmp_path / 'no-validator'}",
         f"output_dir={tmp_path / 'out'}", "generation.max_new_tokens=16", "data.max_tgt_len=30",
+        "data.datasets.0.split_field=null",  # fake_rows have no split column; use the seeded split
     ]
     return load_config("configs/baseline.yaml", base + list(overrides))
 

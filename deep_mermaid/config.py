@@ -40,6 +40,9 @@ class DatasetSpec:
     )
     type_field: Optional[str] = None  # None -> infer diagram type from code
     revision: Optional[str] = None  # HF dataset commit to pin; None -> latest
+    # Column holding each row's frozen split ("train"/"val"/"test"). When set, rows are
+    # assigned by this column and split_ratios/split_seed are not used for this dataset.
+    split_field: Optional[str] = None
 
 
 @dataclass
