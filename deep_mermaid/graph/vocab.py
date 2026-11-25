@@ -17,11 +17,21 @@ from deep_mermaid.graph.schema import Entity, Graph, Relation
 OTHER = "other"
 DEFAULT_VOCAB = Path(__file__).with_name("vocab.yaml")
 
-# Categorical attributes per type; anything else in attrs is free text (PR 3).
+# Categorical attributes per type: these get classifier heads and vocab entries.
 CATEGORICAL = {
     "flowchart": {"entity": ["shape"], "relation": ["head", "both_ends"], "graph": ["direction"]},
     "stateDiagram": {"entity": ["shape"], "relation": [], "graph": ["direction"]},
     "mindmap": {"entity": ["shape"], "relation": [], "graph": []},
+    "sequenceDiagram": {"entity": ["arrow", "block_type"], "relation": [], "graph": ["autonumber"]},
+    "classDiagram": {"entity": ["annotation"], "relation": ["card_src", "card_tgt"], "graph": ["direction"]},
+    "erDiagram": {"entity": [], "relation": ["card_src", "card_tgt", "identifying"], "graph": ["direction"]},
+    "gantt": {"entity": ["done", "active", "crit", "milestone"], "relation": [], "graph": ["dateFormat"]},
+}
+# Free-text attributes: written by the label decoder (cap 64 tokens, architecture §5), not classified.
+FREE_TEXT = {
+    "classDiagram": {"entity": ["members"], "graph": []},
+    "erDiagram": {"entity": ["attributes"], "graph": []},
+    "gantt": {"entity": ["timing"], "graph": ["title", "excludes"]},
 }
 
 

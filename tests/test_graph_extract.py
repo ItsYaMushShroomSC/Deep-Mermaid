@@ -5,7 +5,8 @@ import pytest
 
 from deep_mermaid.eval.mermaid_validity import ValidatorError, check_validator
 from deep_mermaid.graph.extract import (
-    decode_label, extract_graphs, from_raw_flowchart, from_raw_mindmap, from_raw_state, run_extractor,
+    decode_label, extract_graphs, from_raw_class, from_raw_er, from_raw_flowchart, from_raw_gantt,
+    from_raw_mindmap, from_raw_sequence, from_raw_state, run_extractor, split_task_data,
 )
 
 SNAPSHOT = Path(__file__).parent / "fixtures" / "graph_raw_snapshot.json"
@@ -120,6 +121,103 @@ def test_mindmap_mapping():
     assert [(r.src, r.tgt, r.kind) for r in g.relations] == [(0, 1, "child"), (1, 2, "child"), (0, 3, "child")]
 
 
+def _rels(g, kind=None):
+    return {(g.entities[r.src].id, g.entities[r.tgt].id, r.kind) for r in g.relations if kind in (None, r.kind)}
+
+
+def test_sequence_mapping():
+    msg = lambda f, t, ty, text="": {"from": f, "to": t, "type": ty, "message": text}  # noqa: E731
+    raw = {"actors": [{"name": "A", "description": "Alice", "type": "participant"},
+                      {"name": "B", "description": "B", "type": "actor"}],
+           "messages": [msg("A", "B", 0, "hi"), msg(None, None, 12, "ok"), msg("B", "A", 1, "yes"),
+                        msg(None, None, 13, "bad"), msg("A", "A", 3, "think"), msg(None, None, 14),
+                        msg("A", None, 17), msg("A", "B", 2, "a note"), msg(None, None, 26)],
+           "boxes": 0, "created": 0, "destroyed": 0}
+    g, dropped = from_raw_sequence(raw)
+    kinds = [(e.kind, e.label, e.attrs) for e in g.entities]
+    assert kinds[:2] == [("participant", "Alice", {}), ("actor", "B", {})]
+    msgs = [e for e in g.entities if e.kind == "message"]
+    assert [(m.label, m.attrs["arrow"]) for m in msgs] == [("hi", "solid"), ("yes", "dotted"), ("think", "solid_cross")]
+    blocks = {e.attrs["block_type"]: e.id for e in g.entities if e.kind == "block"}
+    assert set(blocks) == {"alt", "else"}
+    assert (blocks["alt"], blocks["else"], "contains") in _rels(g)  # the else section is a block inside alt
+    by_label = {e.label: e.id for e in msgs}
+    assert (blocks["alt"], by_label["yes"], "contains") in _rels(g)
+    assert (blocks["else"], by_label["think"], "contains") in _rels(g)
+    assert (by_label["think"], "A", "self") in _rels(g)  # one relation for a self-message
+    assert ("A", "B", "order") in _rels(g)
+    assert len(_rels(g, "next")) == 2  # hi -> yes -> think
+    assert g.attrs == {"autonumber": True}
+    assert dropped == {}  # notes and activations are counted by strip_styling
+
+
+def test_class_mapping_normalizes_direction():
+    cls = lambda i: {"id": i, "label": i, "type": "", "annotations": [], "members": [], "methods": []}  # noqa: E731
+    rel = lambda a, b, t1, t2, line=0, c1="none", c2="none", title="": {  # noqa: E731
+        "id1": a, "id2": b, "type1": t1, "type2": t2, "lineType": line, "title1": c1, "title2": c2, "title": title}
+    animal = cls("Animal") | {"annotations": ["interface"],
+                              "members": [{"visibility": "+", "id": "String name", "classifier": ""}],
+                              "methods": [{"visibility": "+", "id": "eat", "parameters": "food",
+                                           "returnType": "void", "classifier": "$"}]}
+    raw = {"direction": "TB", "classes": [animal, cls("Dog"), cls("Cat"), cls("Leg"), cls("Food")],
+           "relations": [rel("Animal", "Dog", 1, "none"), rel("Cat", "Animal", "none", 1),
+                         rel("Dog", "Leg", "none", 3, c1="1", c2="*", title="has"),
+                         rel("Leg", "Food", 3, "none", line=1, c1="many", c2="1")],
+           "notes": 0, "namespaces": 0}
+    g, _ = from_raw_class(raw)
+    by_id = {e.id: e for e in g.entities}
+    assert by_id["Animal"].attrs == {"annotation": "interface", "members": "+String name\n+eat(food)$ void"}
+    rels = {(g.entities[r.src].id, g.entities[r.tgt].id): r for r in g.relations}
+    assert rels[("Dog", "Animal")].kind == rels[("Cat", "Animal")].kind == "inheritance"  # `A <|-- B` == `B --|> A`
+    assert rels[("Dog", "Leg")].attrs == {"card_src": "1", "card_tgt": "*"} and rels[("Dog", "Leg")].label == "has"
+    # `Leg "many" <.. "1" Food`: marker at Leg, so Food -> Leg, cardinalities follow their ends
+    assert rels[("Food", "Leg")].kind == "dependency" and rels[("Food", "Leg")].attrs == {"card_src": "1", "card_tgt": "many"}
+
+
+def test_er_mapping_swaps_cardinalities():
+    ent = lambda n, i, attrs=(): {"name": n, "id": i, "label": n, "alias": "", "attributes": list(attrs)}  # noqa: E731
+    raw = {"direction": "TB",
+           "entities": [ent("CUSTOMER", "e-C", [{"type": "string", "name": "name", "keys": ["PK", "FK"],
+                                                 "comment": "the name"}]), ent("ORDER", "e-O")],
+           # `CUSTOMER |o--o{ ORDER`: Mermaid's cardA is the symbol next to ORDER
+           "relationships": [{"a": "e-C", "b": "e-O", "role": "places", "cardA": "ZERO_OR_MORE",
+                              "cardB": "ZERO_OR_ONE", "relType": "NON_IDENTIFYING"}]}
+    g, _ = from_raw_er(raw)
+    assert g.entities[0].attrs == {"attributes": 'string name PK,FK "the name"'}
+    [r] = g.relations
+    assert (r.src, r.tgt, r.label) == (0, 1, "places")
+    assert r.attrs == {"card_src": "zero_or_one", "card_tgt": "zero_or_more", "identifying": False}
+
+
+def test_split_task_data():
+    assert split_task_data(":done, crit, t1, 2024-01-01, 3d") == {
+        "tags": ["done", "crit"], "id": "t1", "start": "2024-01-01", "end": "3d", "after": []}
+    assert split_task_data(":after a b, 2d") == {"tags": [], "id": None, "start": None, "end": "2d", "after": ["a", "b"]}
+    assert split_task_data(":active, 0, 30") == {"tags": ["active"], "id": None, "start": "0", "end": "30", "after": []}
+    assert split_task_data(":3d")["end"] == "3d"
+
+
+def test_gantt_mapping():
+    task = lambda d, data, s: {"descr": d + " ", "data": data, "section": s}  # noqa: E731
+    raw = {"title": "Plan", "dateFormat": "YYYY-MM-DD", "excludes": ["weekends"],
+           "tasks": [task("Kickoff", ":milestone, k1, 2024-01-01, 0d", None), task("One", ":done, t1, 2024-01-02, 3d", "A"),
+                     task("Two", ":after t1 k1, 2d", "A"), task("Three", ":t3, after nope, 1d", "B")]}
+    g, dropped = from_raw_gantt(raw)
+    by_label = {e.label: e for e in g.entities}
+    assert by_label["Kickoff"].attrs == {"timing": "2024-01-01, 0d", "done": False, "active": False, "crit": False,
+                                         "milestone": True}
+    assert by_label["Two"].attrs["timing"] == "2d"  # `after` moved into relations
+    assert by_label["Three"].attrs["timing"] == "after nope, 1d"  # unknown `after` stays as text
+    after ={(g.entities[r.src].label, g.entities[r.tgt].label) for r in g.relations if r.kind == "after"}
+    assert after == {("Two", "One"), ("Two", "Kickoff")}
+    nxt = [(g.entities[r.src].label, g.entities[r.tgt].label) for r in g.relations if r.kind == "next"]
+    assert nxt == [("Kickoff", "One"), ("One", "Two"), ("Two", "Three")]
+    contains = {(g.entities[r.src].label, g.entities[r.tgt].label) for r in g.relations if r.kind == "contains"}
+    assert contains == {("A", "One"), ("A", "Two"), ("B", "Three")}  # Kickoff is before any section
+    assert g.attrs == {"title": "Plan", "dateFormat": "YYYY-MM-DD", "excludes": "weekends"}
+    assert dropped == {"unknown_after": 1}
+
+
 # --- Node ---------------------------------------------------------------------------
 
 @needs_node
@@ -134,11 +232,11 @@ def test_mermaid_db_api_unchanged():
 
 @needs_node
 def test_batch_order_errors_and_unsupported_types():
-    codes = ["flowchart TD\n  A --> B", "flowchart TD\n  A -->", "sequenceDiagram\n  A->>B: hi", "",
+    codes = ["flowchart TD\n  A --> B", "flowchart TD\n  A -->", 'pie\n  "a" : 1', "",
              "mindmap\n  root\n    child"]
     res = extract_graphs(codes)
     assert [r.graph is not None for r in res] == [True, False, False, False, True]
-    assert res[2].error == "unsupported:sequence"
+    assert res[2].error == "unsupported:pie"
     assert res[3].error == "empty diagram"
     assert [e.label for e in res[4].graph.entities] == ["root", "child"]
 

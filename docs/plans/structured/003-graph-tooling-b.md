@@ -148,6 +148,28 @@ Estimated size: ~1,300 lines, about 40% of it tests.
   - gantt IDs renamed inside the data and in `after` lists, and never inside task names
 - Snapshot entries for the four types (API-change guard).
 
+## Results (2026-11-25, dataset v4, all 18,094 rows, `scripts/graph_roundtrip.py`)
+| Type | Rows | Parsed | Render valid | Round-trip | Renamed |
+|---|---|---|---|---|---|
+| flowchart | 5,300 | 100% | 100% | 100% | 100% |
+| state | 2,576 | 100% | 100% | 100% | 100% |
+| mindmap | 1,106 | 100% | 100% | 100% | 100% |
+| sequence | 3,870 | 100% | 100% | 100% | 100% |
+| class | 2,891 | 100% | 99.9% | 99.9% | 100% |
+| ER | 1,366 | 100% | 100% | 100% | 100% |
+| gantt | 985 | 100% | 100% | 100% | 100% |
+
+- **The 3 class failures are input quirks:** 2 diagrams write `Class X` with a capital C, which Mermaid accepts but reads as no classes at all, so the graph is empty and can't be rendered. One class name is written with a space in backticks.
+- **Sizes p50 / p99 / max (entities):** sequence 11 / 36 / 46, gantt 10 / 26 / 29, class 5 / 12 / 14, ER 4 / 11 / 13. Only mindmaps exceed the 48-entity cap (1.8%, about 20 diagrams).
+- **Over the length caps (cut, architecture §5):** labels over 16 tokens: 27 in total (sequence 20, ER 4, state 2, flowchart 1). Free-text attrs over 64 tokens: 2 (class 1, gantt 1). Free-text p99: class members 36, ER attributes 28, gantt 22 tokens.
+- **Features:** sequence aliases 37%, alt/else 21%, self-messages 17%, activations 17% (removed); class members 98%, labels 79%, cardinalities 58%; ER attributes 64%; gantt task IDs 59%, `after` 46%, `after` pointing at an ID that doesn't exist 3.1%.
+
+### Changes found while implementing
+- **Keyword-like names:** a participant whose name reads as a sequence keyword (`Participant`, `Loop`) is written as an alias (`participant n3 as Participant`), and an ER entity named like an ER keyword (`CLASS`) is quoted, as the sources do.
+- **Gantt `after X` with no task `X`** (3.1% of gantt diagrams) stays in the task's timing text, so the task keeps its start and can still carry its own ID.
+- **Gantt tasks with more than two timing items** (e.g. `Electronics : 20, 15, 30, …`) get an ID slot when rendered, because Mermaid reads the first of 3+ items as the ID.
+- **Sequence renaming uses the lexer's exact positions**, since participant IDs sit directly against arrows (`A->>B`), so a whole-word search can't find them.
+
 ## Acceptance criteria
 - `pytest` passes, and the graph tests stay batched (about 30 s in total).
 - `scripts/graph_roundtrip.py` on all 7 types of v4: extraction 100%, render validity 100%, round-trip ≥ 99% and renaming ≥ 99%, per type. The report goes in the PR description, with the token-length table.

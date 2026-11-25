@@ -26,8 +26,10 @@ from deep_mermaid.data import load_examples  # noqa: E402
 from deep_mermaid.eval.mermaid_validity import validate_mermaid  # noqa: E402
 from deep_mermaid.graph import canonicalize_ids, extract_graphs, graphs_equal, render  # noqa: E402
 from deep_mermaid.graph.extract import MIN_PER_WORKER, default_workers  # noqa: E402
+from deep_mermaid.graph.vocab import FREE_TEXT  # noqa: E402
 
-TYPES = ("flowchart", "stateDiagram", "mindmap")
+TYPES = ("flowchart", "stateDiagram", "mindmap", "sequenceDiagram", "classDiagram", "erDiagram", "gantt")
+MAX_ENTITIES, LABEL_CAP, FREE_TEXT_CAP = 48, 16, 64  # architecture §2 and §5
 
 
 def validate_parallel(codes: list[str]) -> list:
@@ -55,6 +57,32 @@ def structure_flags(t: str, raw: dict | None, graph) -> Counter:
         return f
     if any(r.src == r.tgt for r in graph.relations):
         f["self_loop"] += 1
+    if len(graph.entities) > MAX_ENTITIES:
+        f[f"over_{MAX_ENTITIES}_entities"] += 1
+    kinds = {e.kind for e in graph.entities}
+    rel_kinds = {r.kind for r in graph.relations}
+    if t == "sequenceDiagram":
+        f["self_message"] += "self" in rel_kinds
+        f["alias"] += any(e.kind in ("participant", "actor") and e.label != e.id for e in graph.entities)
+        for bt in ("loop", "alt", "else", "opt", "par", "critical", "break", "rect"):
+            f[bt] += any(e.attrs.get("block_type") == bt for e in graph.entities)
+        f["autonumber"] += bool(graph.attrs.get("autonumber"))
+    if t == "classDiagram":
+        f["annotation"] += any(e.attrs.get("annotation") not in (None, "none") for e in graph.entities)
+        f["members"] += any(e.attrs.get("members") for e in graph.entities)
+        f["cardinality"] += any(r.attrs.get("card_src") != "none" or r.attrs.get("card_tgt") != "none"
+                                for r in graph.relations)
+        f["relation_label"] += any(r.label for r in graph.relations)
+    if t == "erDiagram":
+        f["attributes"] += any(e.attrs.get("attributes") for e in graph.entities)
+        f["non_identifying"] += any(r.attrs.get("identifying") is False for r in graph.relations)
+    if t == "gantt":
+        f["after_dep"] += "after" in rel_kinds
+        f["task_ids"] += any(e.kind == "task" and e.id for e in graph.entities)
+        f["milestone"] += any(e.attrs.get("milestone") for e in graph.entities)
+        f["no_section"] += "section" not in kinds or any(
+            e.kind == "task" and not any(r.kind == "contains" and r.tgt == i for r in graph.relations)
+            for i, e in enumerate(graph.entities))
     if t == "flowchart" and raw:
         sg = {s["id"]: s for s in raw["subgraphs"]}
         if any(v["type"] is None and v["text"] == v["id"] for v in raw["vertices"] if v["id"] not in sg):
@@ -124,6 +152,7 @@ def main() -> None:
     sizes: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     groups: dict[str, Counter] = defaultdict(Counter)
     labels: dict[str, list[str]] = defaultdict(list)
+    free_text: dict[str, list[str]] = defaultdict(list)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     with open(out_dir / "failures.jsonl", "w", encoding="utf-8") as fail:
@@ -148,6 +177,9 @@ def main() -> None:
             sizes[t]["entities"].append(len(g.entities))
             sizes[t]["relations"].append(len(g.relations))
             labels[t].extend(x for x in [e.label for e in g.entities] + [r.label for r in g.relations] if x)
+            ft = FREE_TEXT.get(t, {})
+            free_text[t].extend(v for e in g.entities for k in ft.get("entity", []) if (v := e.attrs.get(k)))
+            free_text[t].extend(v for k in ft.get("graph", []) if (v := g.attrs.get(k)))
             if not valid[i].valid:
                 failed(t, "render_valid", valid[i].error, i, rendered=rendered[i])
             else:
@@ -163,9 +195,13 @@ def main() -> None:
             else:
                 failed(t, "rename", renamed[i].error, i)
 
+    over_cap: dict[str, dict[str, int]] = defaultdict(dict)
     if tok is not None:
-        for t, lbls in labels.items():
-            sizes[t]["label_tokens"] = [len(ids) for ids in tok(lbls, add_special_tokens=False)["input_ids"]]
+        for key, store, cap in (("label_tokens", labels, LABEL_CAP), ("free_text_tokens", free_text, FREE_TEXT_CAP)):
+            for t, items in store.items():
+                if items:
+                    sizes[t][key] = [len(ids) for ids in tok(items, add_special_tokens=False)["input_ids"]]
+                    over_cap[t][f"{key}>{cap}"] = sum(v > cap for v in sizes[t][key])
 
     types = [t for t in args.types if t in stats]
     print(f"\n{'type':14s}{'n':>7s}{'parsed':>9s}{'render ok':>11s}{'roundtrip':>11s}{'rename':>9s}")
@@ -182,6 +218,10 @@ def main() -> None:
     print("\nSizes p50 / p99 / max:")
     for t in types:
         print(f"  {t}: " + "; ".join(f"{k} {spread(v)}" for k, v in sizes[t].items()))
+    if over_cap:
+        print("\nOver the length caps (count of labels / free-text attrs that get cut):")
+        for t in types:
+            print(f"  {t}: " + ", ".join(f"{k} {v}" for k, v in over_cap[t].items()))
     print("\nTop failure groups:")
     for t in types:
         for k, v in groups[t].most_common(8):
@@ -193,6 +233,7 @@ def main() -> None:
         "features": {t: dict(features[t]) for t in types},
         "sizes": {t: {k: {"p50": pct(v, 0.5), "p99": pct(v, 0.99), "max": max(v, default=0)}
                       for k, v in sizes[t].items()} for t in types},
+        "over_cap": {t: over_cap.get(t, {}) for t in types},
         "failure_groups": {t: dict(groups[t].most_common()) for t in types},
     }
     (out_dir / "roundtrip.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

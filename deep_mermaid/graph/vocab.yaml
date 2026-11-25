@@ -6,6 +6,80 @@ datasets:
 split: train
 min_count: 5
 types:
+  classDiagram:
+    graphs: 2313
+    entity_kinds:
+      class: 10890
+      other: 0
+    relation_kinds:
+      association: 3739
+      link: 1442
+      dependency: 1092
+      inheritance: 911
+      composition: 785
+      aggregation: 704
+      realization: 232
+      other: 0
+    entity_attrs:
+      annotation:
+        none: 10537
+        interface: 244
+        abstract: 97
+        Entity: 8
+        other: 4
+    relation_attrs:
+      card_src:
+        none: 4701
+        '1': 2771
+        0..*: 509
+        1..*: 461
+        '*': 440
+        0..1: 19
+        other: 4
+      card_tgt:
+        none: 4683
+        '1': 1548
+        0..*: 1347
+        '*': 1070
+        1..*: 176
+        0..1: 44
+        many: 26
+        other: 11
+    graph_attrs:
+      direction:
+        TB: 2277
+        LR: 36
+        other: 0
+  erDiagram:
+    graphs: 1092
+    entity_kinds:
+      entity: 4889
+      other: 0
+    relation_kinds:
+      relationship: 3769
+      other: 0
+    entity_attrs: {}
+    relation_attrs:
+      card_src:
+        only_one: 3260
+        one_or_more: 331
+        zero_or_more: 160
+        zero_or_one: 18
+        other: 0
+      card_tgt:
+        zero_or_more: 3162
+        only_one: 304
+        one_or_more: 295
+        zero_or_one: 8
+        other: 0
+      identifying:
+        true: 3732
+        false: 37
+        other: 0
+    graph_attrs:
+      direction:
+        TB: 1092
+        other: 0
   flowchart:
     graphs: 4240
     entity_kinds:
@@ -35,6 +109,42 @@ types:
         TB: 4214
         LR: 26
         other: 0
+  gantt:
+    graphs: 906
+    entity_kinds:
+      task: 6329
+      section: 3145
+      other: 0
+    relation_kinds:
+      contains: 5568
+      next: 5423
+      after: 3242
+      other: 0
+    entity_attrs:
+      done:
+        false: 5934
+        true: 395
+        other: 0
+      active:
+        false: 5265
+        true: 1064
+        other: 0
+      crit:
+        false: 5536
+        true: 793
+        other: 0
+      milestone:
+        false: 6005
+        true: 324
+        other: 0
+    relation_attrs: {}
+    graph_attrs:
+      dateFormat:
+        YYYY-MM-DD: 653
+        ? ''
+        : 246
+        YYYY-MM-DD HH:mm:ss: 6
+        other: 1
   mindmap:
     graphs: 884
     entity_kinds:
@@ -53,6 +163,48 @@ types:
         other: 0
     relation_attrs: {}
     graph_attrs: {}
+  sequenceDiagram:
+    graphs: 3096
+    entity_kinds:
+      message: 23261
+      participant: 10230
+      block: 2405
+      actor: 632
+      other: 0
+    relation_kinds:
+      from: 22619
+      to: 22619
+      next: 20165
+      order: 7766
+      contains: 6733
+      self: 642
+      other: 0
+    entity_attrs:
+      arrow:
+        solid: 14123
+        dotted: 8584
+        solid_open: 387
+        dotted_open: 100
+        solid_async: 48
+        dotted_cross: 13
+        other: 6
+      block_type:
+        else: 618
+        alt: 615
+        loop: 353
+        opt: 310
+        and: 192
+        par: 183
+        option: 67
+        critical: 56
+        break: 8
+        other: 3
+    relation_attrs: {}
+    graph_attrs:
+      autonumber:
+        false: 3009
+        true: 87
+        other: 0
   stateDiagram:
     graphs: 2060
     entity_kinds:

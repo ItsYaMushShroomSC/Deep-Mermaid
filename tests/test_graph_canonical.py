@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from deep_mermaid.eval.mermaid_validity import ValidatorError, check_validator
@@ -84,8 +86,13 @@ RENAME_CASES = {
               "  state ch <<choice>>\n  W --> ch\n  ch --> [*]"),
     "mindmap": 'mindmap\n  root((Topic))\n    A[Branch]\n      plain leaf\n    ["no id (here)"]',
     "cycle": "flowchart TD\n  Z[Last] --> A[First]\n  A --> M\n  M --> Z",
-    "unsupported": "sequenceDiagram\n  A->>B: hi",
+    "unsupported": "pie\n  \"a\" : 1",
     "invalid": "flowchart TD\n  A -->",
+    "sequence": ("sequenceDiagram\n  participant A as Alice\n  participant Bob\n  A->>+Bob: hi A\n  Bob-->>-A: back\n"
+                 "  activate A\n  deactivate A\n  Note over A,Bob: a note\n  A->>A: think"),
+    "gantt": ("gantt\n  section A\n  First task :done, t1, 2024-01-01, 3d\n  t1 follow-up :after t1, 2d\n"
+              "  Other :o2, after t1, 1d\n  axisFormat %d"),
+    "class": "classDiagram\n  Animal <|-- Dog\n  note for Dog \"woof\"\n  class Dog:::hot",
 }
 
 
@@ -130,6 +137,33 @@ def test_rename_mindmap_keeps_default_shape_text(renamed):
 def test_rename_failure_returns_original(renamed):
     for name in ("unsupported", "invalid"):
         assert not renamed[name].ok and renamed[name].code == RENAME_CASES[name]
+
+
+@needs_node
+def test_rename_sequence_aliases_and_strip_activations(renamed):
+    r = renamed["sequence"]
+    assert r.ok, r.error
+    assert r.removed == {"activation": 4, "note": 1}
+    alias = re.search(r"participant (n\d+) as Alice", r.code).group(1)
+    assert "participant Bob" in r.code  # plain name kept
+    assert f"{alias}->>Bob: hi A" in r.code and f"{alias}->>{alias}: think" in r.code  # message text untouched
+    assert "activate" not in r.code and "Note" not in r.code and "->>+" not in r.code
+
+
+@needs_node
+def test_rename_gantt_ids_in_data_not_in_names(renamed):
+    r = renamed["gantt"]
+    assert r.ok, r.error
+    assert "First task :done, n1, 2024-01-01, 3d" in r.code
+    assert "t1 follow-up :after n1, 2d" in r.code  # the task name keeps "t1"
+    assert re.search(r"Other :n\d+, after n1, 1d", r.code) and "axisFormat" not in r.code
+
+
+@needs_node
+def test_rename_class_keeps_names_and_strips_notes(renamed):
+    r = renamed["class"]
+    assert r.ok, r.error
+    assert r.code == "classDiagram\n  Animal <|-- Dog\n  class Dog"
 
 
 @needs_node

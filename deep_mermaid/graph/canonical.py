@@ -199,7 +199,67 @@ def _plan_mindmap(code: str, raw: dict, tokens: list, g: Graph) -> list[tuple[in
     return edits
 
 
-_PLANNERS = {"flowchart": _plan_flowchart, "stateDiagram": _plan_state, "mindmap": _plan_mindmap}
+def _plan_sequence(code: str, raw: dict, tokens: list, g: Graph) -> list[tuple[int, int, str]]:
+    """Aliased participants (`participant A as Alice`): the ID is hidden, so rename it."""
+    ids = _new_ids(g)
+    hidden = {e.id: ids[i] for i, e in enumerate(g.entities)
+              if e.kind in ("participant", "actor") and e.label != e.id}
+    edits = []
+    for name, text, off in tokens:
+        if name == "ACTOR" and text.strip() in hidden:
+            pid = text.strip()
+            start = off + len(text) - len(text.lstrip())  # exact for this lexer; IDs touch arrows (`A->>B`)
+            if not code.startswith(pid, start):
+                start = _locate(code, pid, off)
+            edits.append((start, start + len(pid), hidden[pid]))
+    return edits
+
+
+_GANTT_TAG_WORDS = {"done", "active", "crit", "milestone", "vert"}
+
+
+def _plan_gantt(code: str, raw: dict, tokens: list, g: Graph) -> list[tuple[int, int, str]]:
+    """Task IDs are hidden: rename them in each task's data, in the ID slot and in `after` lists."""
+    ids = _new_ids(g)
+    new_id = {e.id: ids[i] for i, e in enumerate(g.entities) if e.kind == "task" and e.id}
+    edits = []
+    for name, text, off in tokens:
+        if name != "taskData" or not new_id:
+            continue
+        if code[off:off + len(text)] != text:
+            raise RenameError(f"task data not found at offset {off}")
+        pieces = text.split(",")
+        k = 0
+        while k < len(pieces) and pieces[k].strip().lstrip(":").strip() in _GANTT_TAG_WORDS:
+            k += 1
+        rest = len(pieces) - k
+
+        def rename(piece: str, words: bool) -> str:
+            if words:  # `after a b`
+                return re.sub(r"(?<![\w.-])([\w.-]+)(?![\w.-])",
+                              lambda m: new_id.get(m.group(1), m.group(1)) if m.group(1) != "after" else "after",
+                              piece)
+            stripped = piece.strip().lstrip(":").strip()
+            return piece.replace(stripped, new_id[stripped], 1) if stripped in new_id else piece
+
+        if rest >= 3:  # id, start, end
+            pieces[k] = rename(pieces[k], words=False)
+            k += 1
+        if rest >= 2 and pieces[k].strip().lstrip(":").strip().startswith("after"):
+            pieces[k] = rename(pieces[k], words=True)
+        new_text = ",".join(pieces)
+        if new_text != text:
+            edits.append((off, off + len(text), new_text))
+    return edits
+
+
+def _plan_nothing(code: str, raw: dict, tokens: list, g: Graph) -> list[tuple[int, int, str]]:
+    return []  # class names and ER entity names are the visible labels
+
+
+_PLANNERS = {"flowchart": _plan_flowchart, "stateDiagram": _plan_state, "mindmap": _plan_mindmap,
+             "sequenceDiagram": _plan_sequence, "classDiagram": _plan_nothing, "erDiagram": _plan_nothing,
+             "gantt": _plan_gantt}
 _RENAMED = re.compile(r"n\d+")
 
 

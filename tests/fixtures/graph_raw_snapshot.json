@@ -208,5 +208,211 @@
     ]
    }
   }
+ },
+ "sequenceDiagram": {
+  "code": "sequenceDiagram\n  participant A as Alice\n  actor B\n  A->>B: hi\n  alt ok\n    B-->>A: yes\n  else no\n    B-xA: no\n  end\n  A->>A: think",
+  "type": "sequenceDiagram",
+  "raw": {
+   "actors": [
+    {
+     "name": "A",
+     "description": "Alice",
+     "type": "participant"
+    },
+    {
+     "name": "B",
+     "description": "B",
+     "type": "actor"
+    }
+   ],
+   "messages": [
+    {
+     "from": "A",
+     "to": "B",
+     "type": 0,
+     "message": "hi"
+    },
+    {
+     "from": null,
+     "to": null,
+     "type": 12,
+     "message": "ok"
+    },
+    {
+     "from": "B",
+     "to": "A",
+     "type": 1,
+     "message": "yes"
+    },
+    {
+     "from": null,
+     "to": null,
+     "type": 13,
+     "message": "no"
+    },
+    {
+     "from": "B",
+     "to": "A",
+     "type": 3,
+     "message": "no"
+    },
+    {
+     "from": null,
+     "to": null,
+     "type": 14,
+     "message": ""
+    },
+    {
+     "from": "A",
+     "to": "A",
+     "type": 0,
+     "message": "think"
+    }
+   ],
+   "boxes": 0,
+   "created": 0,
+   "destroyed": 0
+  }
+ },
+ "classDiagram": {
+  "code": "classDiagram\n  class Animal {\n    <<interface>>\n    +String name\n    +eat(food) void\n  }\n  Animal <|-- Dog\n  Dog \"1\" --> \"*\" Leg : has",
+  "type": "classDiagram",
+  "raw": {
+   "direction": "TB",
+   "classes": [
+    {
+     "id": "Animal",
+     "label": "Animal",
+     "type": "",
+     "annotations": [
+      "interface"
+     ],
+     "members": [
+      {
+       "visibility": "+",
+       "id": "String name",
+       "classifier": ""
+      }
+     ],
+     "methods": [
+      {
+       "visibility": "+",
+       "id": "eat",
+       "parameters": "food",
+       "returnType": "void",
+       "classifier": ""
+      }
+     ]
+    },
+    {
+     "id": "Dog",
+     "label": "Dog",
+     "type": "",
+     "annotations": [],
+     "members": [],
+     "methods": []
+    },
+    {
+     "id": "Leg",
+     "label": "Leg",
+     "type": "",
+     "annotations": [],
+     "members": [],
+     "methods": []
+    }
+   ],
+   "relations": [
+    {
+     "id1": "Animal",
+     "id2": "Dog",
+     "type1": 1,
+     "type2": "none",
+     "lineType": 0,
+     "title1": "none",
+     "title2": "none",
+     "title": ""
+    },
+    {
+     "id1": "Dog",
+     "id2": "Leg",
+     "type1": "none",
+     "type2": 3,
+     "lineType": 0,
+     "title1": "1",
+     "title2": "*",
+     "title": "has"
+    }
+   ],
+   "notes": 0,
+   "namespaces": 0
+  }
+ },
+ "erDiagram": {
+  "code": "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  CUSTOMER {\n    string name PK \"the name\"\n  }",
+  "type": "erDiagram",
+  "raw": {
+   "direction": "TB",
+   "entities": [
+    {
+     "name": "CUSTOMER",
+     "id": "entity-CUSTOMER-0",
+     "label": "CUSTOMER",
+     "alias": "",
+     "attributes": [
+      {
+       "type": "string",
+       "name": "name",
+       "keys": [
+        "PK"
+       ],
+       "comment": "the name"
+      }
+     ]
+    },
+    {
+     "name": "ORDER",
+     "id": "entity-ORDER-1",
+     "label": "ORDER",
+     "alias": "",
+     "attributes": []
+    }
+   ],
+   "relationships": [
+    {
+     "a": "entity-CUSTOMER-0",
+     "b": "entity-ORDER-1",
+     "role": "places",
+     "cardA": "ZERO_OR_MORE",
+     "cardB": "ONLY_ONE",
+     "relType": "IDENTIFYING"
+    }
+   ]
+  }
+ },
+ "gantt": {
+  "code": "gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section A\n  One :done, t1, 2024-01-01, 3d\n  Two :after t1, 2d\n  section B\n  Light :active, 0, 30",
+  "type": "gantt",
+  "raw": {
+   "title": "Plan",
+   "dateFormat": "YYYY-MM-DD",
+   "excludes": [],
+   "tasks": [
+    {
+     "descr": "One ",
+     "data": ":done, t1, 2024-01-01, 3d",
+     "section": "A"
+    },
+    {
+     "descr": "Two ",
+     "data": ":after t1, 2d",
+     "section": "A"
+    },
+    {
+     "descr": "Light ",
+     "data": ":active, 0, 30",
+     "section": "B"
+    }
+   ]
+  }
  }
 }
