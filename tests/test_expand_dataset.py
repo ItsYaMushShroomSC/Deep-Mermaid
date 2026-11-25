@@ -86,3 +86,66 @@ def test_template_ngrams():
     t = template_ngrams(prompts, n=5, min_count=20)
     assert "keep participants explicit and preserve" in t
     assert not any("something" in g for g in t)
+
+
+# ---------------------------------------------------------------- group-aware split
+
+def _rows(n, t="mindmap", src="lucas"):
+    return [{"diagram_type": t, "source": src, "source_id": str(i), "split": None,
+             "output": f"mindmap\n  root((Topic{i}))\n    Branch{i}a\n    Branch{i}b\n    Leaf{i}"} for i in range(n)]
+
+
+def _vecs(n, same=()):
+    """Orthogonal unit vectors, except pairs in `same`, which get the same vector."""
+    import torch
+    v = torch.eye(n)
+    for a, b in same:
+        v[b] = v[a]
+    return v
+
+
+def test_near_dup_groups_links_prompt_and_code_duplicates():
+    from stages import near_dup_groups
+    rows = _rows(6)
+    rows[4]["output"] = rows[3]["output"]          # code duplicate: 3 ~ 4
+    groups = near_dup_groups(rows, _vecs(6, same=[(0, 1), (1, 2)]))  # prompt chain: 0 ~ 1 ~ 2
+    assert sorted(sorted(g) for g in groups) == [[0, 1, 2], [3, 4], [5]]
+
+
+def test_near_dup_groups_stay_within_type():
+    from stages import near_dup_groups
+    rows = _rows(2) + _rows(2, t="gantt")
+    for r in rows[2:]:
+        r["source_id"] += "g"
+    groups = near_dup_groups(rows, _vecs(4, same=[(0, 2)]))  # same prompt vector, different types
+    assert sorted(sorted(g) for g in groups) == [[0], [1], [2], [3]]
+
+
+def test_assign_group_splits_keeps_groups_together_and_hits_targets():
+    from stages import assign_group_splits
+    rows = _rows(100)
+    groups = [[0, 1, 2]] + [[i] for i in range(3, 100)]
+    stats = assign_group_splits(rows, groups)
+    splits = [r["split"] for r in rows]
+    assert len({splits[0], splits[1], splits[2]}) == 1
+    assert splits.count("test") == 10 and splits.count("val") == 10 and splits.count("train") == 80
+    # the 3-row group is over 2% of 100 rows, so it goes to train
+    assert splits[0] == "train" and stats["mindmap"]["big_to_train"] == 3
+
+
+def test_assign_group_splits_is_deterministic():
+    from stages import assign_group_splits
+    a, b = _rows(50), _rows(50)
+    assign_group_splits(a, [[i] for i in range(50)])
+    assign_group_splits(b, [[i] for i in reversed(range(50))])
+    assert [r["split"] for r in a] == [r["split"] for r in b]
+
+
+def test_assign_group_splits_shares_a_short_pool_between_val_and_test():
+    from stages import assign_group_splits
+    rows = _rows(100)
+    # one 90-row group (goes to train) and 10 singletons: too few for 10 val + 10 test
+    stats = assign_group_splits(rows, [list(range(90))] + [[i] for i in range(90, 100)])
+    splits = [r["split"] for r in rows]
+    assert splits.count("val") == 5 and splits.count("test") == 5
+    assert stats["mindmap"]["big_to_train"] == 90

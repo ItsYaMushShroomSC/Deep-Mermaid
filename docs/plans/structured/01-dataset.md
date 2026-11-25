@@ -7,7 +7,7 @@ Refines [00-architecture.md §4c](00-architecture.md). Steps 1–2 (freeze the s
 - Every non-flowchart type gets **≥ 1,000 rows** (gantt may land slightly under, which we accept), and no type goes **over 5,000** (flowchart has 5,300).
 - Every row passes the Mermaid 12.3 validator.
 - Added prompts read like ours: similar length and wording, no template phrasing.
-- Val/test stay exactly as they are today. Added rows go to **train only**.
+- ~~Val/test stay exactly as they are today. Added rows go to **train only**.~~ **Changed after the build (v4):** a leakage check found that 76–100% of today's val/test rows per type have a near-duplicate prompt in train. The split is now **group-aware** over all rows (§3.10), and v2's assignment is kept as `split_v2`.
 
 ## 2. Sources
 
@@ -34,6 +34,7 @@ New script `scripts/expand_dataset/build.py`. It has the same shape as `scripts/
 - Add a `split` column to our existing rows, holding today's `stratified_split` assignment (`split_seed: 0`).
 - Add `data.datasets[].split_field` to the loader.
 - Check: the frozen column reproduces today's 934 test rows, with the same IDs.
+- **v4:** this column is published as `split_v2`; `split` comes from §3.10.
 
 ### 3.2 Drop the 15 off-type rows (unchanged from §4c step 2)
 pie 8, timeline 3, journey 2, kanban 2.
@@ -56,6 +57,7 @@ pie 8, timeline 3, journey 2, kanban 2.
 - **Exact:** normalized code (whitespace, IDs renamed) identical to any existing row or to another added row → keep one.
 - **Near-duplicate against our val/test:** an added row is dropped if its prompt embedding (Qwen3-Embedding, already cached) is too close to a val/test prompt (cosine ≥ 0.92), or if its code is very similar (MinHash Jaccard ≥ 0.8). Thresholds are tuned on a sample of hits before the full run.
 - **Near-duplicate across sources:** same thresholds. We keep the row from the higher-priority source (§3.7).
+- **v4:** the prompt check against val/test no longer drops rows. The group-aware split (§3.10) keeps near-duplicates on the same side instead, which brought back 719 rows.
 
 ### 3.6 Prompt normalization (LLM)
 **Which rows** (added rows only; our own prompts are never touched):
@@ -63,7 +65,7 @@ pie 8, timeline 3, journey 2, kanban 2.
 - **all Jeronimo rows**, to remove the template wording
 
 **How:**
-- Claude Haiku via the Batch API.
+- Claude Haiku via the Batch API. **As built:** Claude Haiku as Claude Code subagents (`rewrite-export` / `rewrite-import`), no API key.
 - The LLM sees the code and the original prompt. It writes **one prompt of 18–35 words** in our style ("Design a sequence diagram for X. Include A, B and C, and show …"). Few-shot examples come from **our train split only**.
 - **Rules:** name the diagram type, the main entities and the key relations, all taken from the code. Never mention anything that isn't in the code. **The code is never changed.**
 - **Stored:** `prompt_original`, `prompt_rewritten: bool`, `rewrite_model` and `rewrite_prompt_version`, so every change can be traced and reverted.
@@ -91,6 +93,12 @@ pie 8, timeline 3, journey 2, kanban 2.
 - Bump `revision:` and set `split_field: split` in `configs/baseline.yaml`.
 - `--verify` rebuilds and fails unless the result is identical to the published version. As in `clean_dataset`, LLM outputs (fixes and rewrites) are read back from the published dataset.
 
+### 3.10 Group-aware split (added after the build, v4)
+- **Why:** with v2's random split, 76–100% of val/test rows per type had a train prompt at cosine ≥ 0.92. Sampled pairs confirmed these are rewordings of the same request (Celiadraw repeats scenarios), so test scores would be inflated.
+- **How:** same-type rows with prompt cosine ≥ 0.92 or code 3-gram Jaccard ≥ 0.8 are linked into groups (connected components). Whole groups go to train/val/test, 80/10/10 by rows per type, in a seeded order. Groups over 2% of a type's rows go to train (linking chains templated prompts into large groups), and a short pool is shared evenly by val and test.
+- **Result:** no val/test row has a near-duplicate in train. About 20% of val/test rows have a train prompt at 0.90–0.92; tightening to 0.90 would leave gantt with 34 held-out rows, so 0.92 was kept.
+- **Consequences:** v2/v3 test scores are not comparable, and models trained on v2/v3 must be retrained before evaluating on v4 (already planned, §5). Held-out leans to less templated prompts.
+
 ## 4. Expected counts
 
 Before dedupe, validation and length filtering, so the real numbers will be somewhat lower:
@@ -107,19 +115,19 @@ Before dedupe, validation and length filtering, so the real numbers will be some
 
 The build prints this table per source, before and after each step, so reviewers can see where rows were lost.
 
-**Actual counts (published as tag `v3`, commit `32e2d23`):**
+**Actual counts (published as tag `v4`, commit `3de5c9c`):**
 
-| Type | Ours | + ali | + Lucas (en) | + Core | + Jeronimo | Total |
-|---|---|---|---|---|---|---|
-| flowchart | 5,300 | — | — | — | — | 5,300 |
-| sequence | 1,303 | 706 | 639 | 157 | 1,000 | 3,805 |
-| class | 853 | 390 | 354 | 124 | 1,000 | 2,721 |
-| state | 498 | 546 | 340 | 164 | 1,000 | 2,548 |
-| ER | 685 | 234 | 273 | 97 | 1 | 1,290 |
-| gantt | 572 | 42 | 166 | — | — | 780 ⚠️ |
-| mindmap | 135 | 99 | 697 | — | — | 931 ⚠️ |
+| Type | Ours | + ali | + Lucas (en) | + Core | + Jeronimo | Total | Train / val / test |
+|---|---|---|---|---|---|---|---|
+| flowchart | 5,300 | — | — | — | — | 5,300 | 4,240 / 530 / 530 |
+| sequence | 1,303 | 771 | 639 | 157 | 1,000 | 3,870 | 3,096 / 387 / 387 |
+| class | 853 | 548 | 366 | 124 | 1,000 | 2,891 | 2,313 / 289 / 289 |
+| state | 498 | 574 | 340 | 164 | 1,000 | 2,576 | 2,060 / 258 / 258 |
+| ER | 685 | 305 | 278 | 97 | 1 | 1,366 | 1,092 / 137 / 137 |
+| gantt | 572 | 171 | 242 | — | — | 985 ⚠️ | 906 / 39 / 40 |
+| mindmap | 135 | 170 | 801 | — | — | 1,106 | 884 / 111 / 111 |
 
-Splits: 15,507 train, 934 val, 934 test. Jeronimo is limited to 1,000 rows per type, so no type reached the 5,000 cap. The biggest loss was the prompt leakage check (cosine ≥ 0.92 to a val/test prompt), which dropped 719 rows across types.
+18,094 rows: 14,591 train, 1,751 val, 1,752 test. Jeronimo is limited to 1,000 rows per type, so no type reached the 5,000 cap. (v3, tag `v3`, had 17,375 rows with v2's frozen val/test; it dropped the 719 rows that v4 keeps, §3.5.)
 
 ## 5. After the build
 
@@ -129,7 +137,7 @@ Splits: 15,507 train, 934 val, 934 test. Jeronimo is limited to 1,000 rows per t
 ## 6. Open questions
 
 1. ~~**Gantt may land just under 1,000.**~~ **Decided:** accept whatever count gantt ends up with (~950–1,000). Gantt is a simple type, and we add no top-up and no synthetic rows.
-   - **Outcome:** gantt landed at 780 and mindmap at 931, both lower than estimated, mostly because their formulaic prompts were often near-duplicates of val/test prompts. The team chose to publish as is, keep the 0.92 leakage threshold, and document the shortfall in the dataset card.
+   - **Outcome:** in v3, gantt landed at 780 and mindmap at 931, because their formulaic prompts were often near-duplicates of val/test prompts and were dropped. With the group-aware split (v4, §3.10) those rows are kept: gantt 985, mindmap 1,106. Gantt's held-out set stays small (39 val, 40 test): a typical gantt prompt has 24 near-duplicates.
 2. ~~**Jeronimo has no license.**~~ **Decided:** crediting it in the dataset card is enough.
 3. ~~**CoreFidelity is gated.**~~ **Decided:** document the access step, and don't check in a copy. `scripts/expand_dataset/README.md` explains it: request access on the dataset's HF page, accept the non-commercial terms, then `hf auth login`. If access is missing, `build.py` fails early with a clear message pointing to that README.
 

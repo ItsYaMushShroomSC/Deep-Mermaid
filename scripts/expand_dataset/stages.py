@@ -11,9 +11,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
 
-from build import (CAP, MAX_SRC_LEN, OURS, PRIORITY, SEED, key, print_table, read_jsonl,  # noqa: F401
-                   tokenizer, write_jsonl)
-from checks import ADDED_TYPES, ALL_TYPES, needs_rewrite, prompt_named_types, rewrite_problems, template_ngrams, word_count
+from build import (CAP, MAX_SRC_LEN, NEAR_DUP_CODE, OURS, PRIORITY, SEED, key, print_table,  # noqa: F401
+                   read_jsonl, tokenizer, write_jsonl)
+from checks import (ADDED_TYPES, ALL_TYPES, ShingleIndex, needs_rewrite, prompt_named_types,  # noqa: F401
+                    rewrite_problems, shingles, template_ngrams, word_count)
 
 from deep_mermaid.eval.mermaid_validity import validate_mermaid
 
@@ -266,25 +267,36 @@ def rewrite_import(work: Path, out: Path, args) -> None:
         print("all chunks in: run rewrite-export for the retry round")
 
 
+
 # ---------------------------------------------------------------- finalize
 
-def embed(texts: list[str], batch: int = 64):
-    """Qwen3-Embedding last-token vectors, L2-normalized. CPU float32 so --verify is reproducible."""
+def embed(texts: list[str], batch: int = 64, cache: Path | None = None):
+    """Qwen3-Embedding last-token vectors, L2-normalized. CPU float32 so --verify is reproducible.
+    `cache` (a .pt file keyed by prompt hash) skips prompts embedded before; --verify passes None."""
     import torch
-    from transformers import AutoModel, AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-Embedding-0.6B", padding_side="left")
-    model = AutoModel.from_pretrained("Qwen/Qwen3-Embedding-0.6B", torch_dtype=torch.float32).eval()
-    out = []
-    with torch.no_grad():
-        for i in range(0, len(texts), batch):
-            enc = tok(texts[i:i + batch], padding=True, truncation=True, max_length=192, return_tensors="pt")
-            h = model(**enc).last_hidden_state[:, -1]
-            out.append(torch.nn.functional.normalize(h, dim=-1))
-    return torch.cat(out)
+    def h(t: str) -> str:
+        return hashlib.sha1(t.encode()).hexdigest()
+
+    store = torch.load(cache) if cache and cache.exists() else {}
+    todo = sorted({t for t in texts if h(t) not in store})
+    if todo:
+        from transformers import AutoModel, AutoTokenizer
+
+        tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-Embedding-0.6B", padding_side="left")
+        model = AutoModel.from_pretrained("Qwen/Qwen3-Embedding-0.6B", dtype=torch.float32).eval()
+        with torch.no_grad():
+            for i in range(0, len(todo), batch):
+                part = todo[i:i + batch]
+                enc = tok(part, padding=True, truncation=True, max_length=192, return_tensors="pt")
+                v = torch.nn.functional.normalize(model(**enc).last_hidden_state[:, -1], dim=-1)
+                store.update({h(t): x for t, x in zip(part, v)})
+        if cache:
+            torch.save(store, cache)
+    return torch.stack([store[h(t)] for t in texts])
 
 
-COLUMNS = ["prompt", "output", "diagram_type", "split", "source", "source_id", "fix_method",
+COLUMNS = ["prompt", "output", "diagram_type", "split", "split_v2", "source", "source_id", "fix_method",
            "original_output", "source_row", "prompt_original", "prompt_rewritten", "rewrite_model",
            "rewrite_prompt_version"]
 
@@ -314,33 +326,27 @@ def finalize(work: Path, out: Path, args) -> None:
             continue
         pool.append(row)
 
-    # Leakage: drop added rows whose final prompt is too close to any val/test prompt.
-    vt = [r for r in ours if r["split"] in ("val", "test")]
-    print(f"embedding {len(pool)} candidate prompts and {len(vt)} val/test prompts (CPU) ...")
-    sim = embed([r["prompt"] for r in pool]) @ embed([r["prompt"] for r in vt]).T
-    best, arg = sim.max(dim=1)
-    near = []
-    kept_pool = []
-    for row, b, a in zip(pool, best.tolist(), arg.tolist()):
-        if b >= NEAR_DUP_PROMPT:
-            dropped.append({**row, "reason": "near_dup_prompt_val_test", "near": vt[a]["prompt"], "cosine": round(b, 4)})
-        else:
-            kept_pool.append(row)
-        near.append((b, row["prompt"], vt[a]["prompt"]))
-
-    # Cap and fill (pool order; SOURCE_LIMIT per type and source).
-    added = [{**row, "split": "train", "source_row": None} for row in _fill(ours, kept_pool)]
-
-    final = [{**r, "prompt_original": None, "prompt_rewritten": False, "rewrite_model": None,
-              "rewrite_prompt_version": None} for r in ours] + added
+    # Cap and fill (pool order; SOURCE_LIMIT per type and source). Near-duplicates of other rows are
+    # kept: the group-aware split below puts each near-duplicate group on one side, so none can leak.
+    added = [{**row, "source_row": None, "split_v2": None} for row in _fill(ours, pool)]
+    final = [{**r, "split_v2": r["split"], "prompt_original": None, "prompt_rewritten": False,
+              "rewrite_model": None, "rewrite_prompt_version": None} for r in ours] + added
     final = [{c: r.get(c) for c in COLUMNS} for r in final]
     bad = [r["source_id"] for r, v in zip(final, validate_mermaid([r["output"] for r in final])) if not v.valid]
     if bad:
         sys.exit(f"{len(bad)} final rows do not parse, e.g. {bad[:5]}")
 
+    print(f"embedding {len(final)} prompts (CPU) ...")
+    vecs = embed([r["prompt"] for r in final], cache=None if args.verify else work / "embed_cache.pt")
+    groups = near_dup_groups(final, vecs)
+    gstats = assign_group_splits(final, groups)
+    leak = leakage_report(final, vecs)
+
     out.mkdir(parents=True, exist_ok=True)
-    _write(out, final, dropped + read_jsonl(work / "dropped_collect.jsonl"), work, near)
+    _write(out, final, dropped + read_jsonl(work / "dropped_collect.jsonl"), work, gstats, leak)
     print_table("final dataset", ours, added)
+    for line in _split_lines(final, gstats) + [""] + _leak_lines(leak):
+        print(line)
 
     if args.verify:
         ref = sorted(published, key=lambda r: (r["source"], r["source_id"]))
@@ -360,7 +366,162 @@ def _published_rewrites(rev: str):
     return {f"{r['source']}:{r['source_id']}": r["prompt"] for r in pub if r["prompt_rewritten"]}, pub
 
 
-def _write(out: Path, final: list[dict], dropped: list[dict], work: Path, near: list) -> None:
+# ---------------------------------------------------------------- group-aware split
+# Two rows of the same type are near-duplicates if their prompts have cosine >= NEAR_DUP_PROMPT or their
+# code has 3-gram Jaccard >= NEAR_DUP_CODE. Near-duplicates are linked into groups (connected
+# components), and whole groups are assigned to train/val/test, so no val/test row has a near-duplicate
+# in train. Groups too big to place without skewing a held-out split go to train.
+
+SPLIT_RATIOS = (0.8, 0.1, 0.1)  # train/val/test, per type, by rows
+MAX_HELDOUT_GROUP = 0.02        # a group over this share of its type's rows goes to train
+
+
+def _pairs_prompt(vecs) -> list[tuple[int, int]]:
+    import torch
+
+    sim = vecs @ vecs.T
+    i, j = torch.nonzero(torch.triu(sim >= NEAR_DUP_PROMPT, diagonal=1), as_tuple=True)
+    return list(zip(i.tolist(), j.tolist()))
+
+
+def _pairs_code(codes: list[str]) -> list[tuple[int, int]]:
+    import numpy as np
+    from scipy.sparse import csr_matrix, triu
+
+    vocab: dict[str, int] = {}
+    rows, cols = [], []
+    for r, code in enumerate(codes):
+        for s in shingles(code):
+            rows.append(r)
+            cols.append(vocab.setdefault(s, len(vocab)))
+    m = csr_matrix((np.ones(len(rows), dtype=np.float32), (rows, cols)), shape=(len(codes), len(vocab)))
+    m.data[:] = 1.0  # duplicate shingles count once
+    size = np.asarray(m.sum(axis=1)).ravel()
+    inter = triu(m @ m.T, k=1).tocoo()
+    jac = inter.data / (size[inter.row] + size[inter.col] - inter.data)
+    keep = jac >= NEAR_DUP_CODE
+    return list(zip(inter.row[keep].tolist(), inter.col[keep].tolist()))
+
+
+def near_dup_groups(final: list[dict], vecs) -> list[list[int]]:
+    """Near-duplicate groups (lists of row indices into `final`), within each type."""
+    parent = list(range(len(final)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for t in ALL_TYPES:
+        ix = [i for i, r in enumerate(final) if r["diagram_type"] == t]
+        if not ix:
+            continue
+        pairs = _pairs_prompt(vecs[ix]) + _pairs_code([final[i]["output"] for i in ix])
+        for a, b in pairs:
+            ra, rb = find(ix[a]), find(ix[b])
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+    groups = defaultdict(list)
+    for i in range(len(final)):
+        groups[find(i)].append(i)
+    return list(groups.values())
+
+
+def _group_rank(final: list[dict], g: list[int]) -> str:
+    """Seeded hash of the group's smallest row key: stable under unrelated changes."""
+    return hashlib.sha1(f"{SEED}:group:{min(key(final[i]) for i in g)}".encode()).hexdigest()
+
+
+def assign_group_splits(final: list[dict], groups: list[list[int]]) -> dict:
+    """Set `split` on every row, whole groups at a time; returns per-type group stats."""
+    stats = {}
+    for t in ALL_TYPES:
+        gs = [g for g in groups if final[g[0]]["diagram_type"] == t]
+        n = sum(map(len, gs))
+        if not n:
+            continue
+        target = {"test": round(n * SPLIT_RATIOS[2]), "val": round(n * SPLIT_RATIOS[1])}
+        have = {"test": 0, "val": 0}
+        big = 0
+        for g in sorted(gs, key=lambda g: _group_rank(final, g)):
+            s = "train"
+            if len(g) <= MAX_HELDOUT_GROUP * n:
+                # fill whichever of test/val is less full, so a short pool is shared evenly
+                for cand in sorted(("test", "val"), key=lambda c: have[c] / max(target[c], 1)):
+                    if have[cand] + len(g) <= target[cand]:
+                        s = cand
+                        have[cand] += len(g)
+                        break
+            else:
+                big += len(g)
+            for i in g:
+                final[i]["split"] = s
+        sizes = sorted(map(len, gs), reverse=True)
+        stats[t] = {"rows": n, "groups": len(gs), "singletons": sum(x == 1 for x in sizes),
+                    "largest": sizes[:3], "big_to_train": big}
+    return stats
+
+
+def leakage_report(final: list[dict], vecs) -> dict:
+    """For every val/test row: closest same-type train prompt (cosine) and train code (Jaccard)."""
+    rows = []
+    for t in ALL_TYPES:
+        tr = [i for i, r in enumerate(final) if r["diagram_type"] == t and r["split"] == "train"]
+        ho = [i for i, r in enumerate(final) if r["diagram_type"] == t and r["split"] != "train"]
+        if not tr or not ho:
+            continue
+        cos, arg = (vecs[ho] @ vecs[tr].T).max(dim=1)
+        idx = ShingleIndex()
+        for i in tr:
+            idx.add(key(final[i]), shingles(final[i]["output"]))
+        for i, c, a in zip(ho, cos.tolist(), arg.tolist()):
+            r = final[i]
+            _, j = idx.best(shingles(r["output"]))
+            rows.append({"diagram_type": t, "split": r["split"],
+                         "origin": "added" if r["source"] in PRIORITY else "ours",
+                         "cosine": c, "jaccard": j, "prompt": r["prompt"], "near": final[tr[a]]["prompt"]})
+    return {"rows": rows}
+
+
+def _leak_lines(leak: dict) -> list[str]:
+    rows = leak["rows"]
+    lines = [f"A val/test row counts as leaked if its prompt has cosine >= {NEAR_DUP_PROMPT} to a same-type train "
+             f"prompt, or its code has 3-gram Jaccard >= {NEAR_DUP_CODE} to a same-type train diagram.", "",
+             "| type | origin | val/test rows | prompt leak | code leak | max cosine | max Jaccard |",
+             "|---|---|---|---|---|---|---|"]
+    for t in ALL_TYPES:
+        for o in ("ours", "added"):
+            g = [r for r in rows if r["diagram_type"] == t and r["origin"] == o]
+            if g:
+                p = sum(r["cosine"] >= NEAR_DUP_PROMPT for r in g)
+                c = sum(r["jaccard"] >= NEAR_DUP_CODE for r in g)
+                lines.append(f"| {t} | {o} | {len(g)} | {p} | {c} | {max(r['cosine'] for r in g):.3f} "
+                             f"| {max(r['jaccard'] for r in g):.3f} |")
+    return lines
+
+
+def _split_lines(final: list[dict], gstats: dict) -> list[str]:
+    sc = Counter((r["diagram_type"], r["split"]) for r in final)
+    v2 = Counter((r["diagram_type"], r["split"]) for r in final if r["split_v2"] == "test")
+    lines = [f"Whole near-duplicate groups go to one split; a group over {MAX_HELDOUT_GROUP:.0%} of its type's rows "
+             "goes to train. `split_v2` keeps v2's assignment for our original rows.", "",
+             "| type | train | val | test | groups | singletons | largest groups | rows in big groups | "
+             "v2 test rows now in test |", "|---|---|---|---|---|---|---|---|---|"]
+    for t in ALL_TYPES:
+        s = gstats.get(t)
+        if not s:
+            continue
+        n_v2 = sum(v2[(t, x)] for x in ("train", "val", "test"))
+        lines.append(f"| {t} | {sc[(t, 'train')]} | {sc[(t, 'val')]} | {sc[(t, 'test')]} | {s['groups']} | "
+                     f"{s['singletons']} | {', '.join(map(str, s['largest']))} | {s['big_to_train']} | "
+                     f"{v2[(t, 'test')]} of {n_v2} |")
+    return lines
+
+
+# ---------------------------------------------------------------- outputs
+
+def _write(out: Path, final: list[dict], dropped: list[dict], work: Path, gstats: dict, leak: dict) -> None:
     from datasets import Dataset
 
     Dataset.from_list(final).to_parquet(out / "train.parquet")
@@ -374,10 +535,10 @@ def _write(out: Path, final: list[dict], dropped: list[dict], work: Path, near: 
     write_jsonl(out / "prompt_type_mismatches.jsonl",
                 [{k: d.get(k) for k in ("source", "source_id", "diagram_type", "prompt", "output")}
                  for d in read_jsonl(work / "mismatches.jsonl")])
-    _summary(out, final, dropped, near)
+    _summary(out, final, dropped, gstats, leak)
 
 
-def _summary(out: Path, final: list[dict], dropped: list[dict], near: list) -> None:
+def _summary(out: Path, final: list[dict], dropped: list[dict], gstats: dict, leak: dict) -> None:
     srcs = ["Celiadraw/text-to-mermaid"] + PRIORITY
     lines = ["# Build summary", "", "## Rows per type and source", "",
              "| type | " + " | ".join(srcs) + " | total |", "|---" * (len(srcs) + 2) + "|"]
@@ -385,6 +546,8 @@ def _summary(out: Path, final: list[dict], dropped: list[dict], near: list) -> N
     for t in ALL_TYPES:
         cells = [c[(t, s)] for s in srcs]
         lines.append(f"| {t} | " + " | ".join(map(str, cells)) + f" | {sum(cells)} |")
+    lines += ["", "## Split (group-aware)", ""] + _split_lines(final, gstats)
+    lines += ["", "## Leakage check: val/test rows vs train", ""] + _leak_lines(leak)
     lines += ["", "## Prompt length (words) by source, final prompts", "", "| source | rows | rewritten | p5 | p50 | p95 |",
               "|---|---|---|---|---|---|"]
     for s in srcs:
@@ -395,8 +558,8 @@ def _summary(out: Path, final: list[dict], dropped: list[dict], near: list) -> N
     lines += ["", "## Dropped rows by reason", "", "| reason | rows |", "|---|---|"]
     for r, n in Counter(d["reason"].split(":")[0] for d in dropped).most_common():
         lines.append(f"| {r} | {n} |")
-    lines += ["", f"## Closest prompts to val/test (cosine; dropped at >= {NEAR_DUP_PROMPT})", ""]
-    for b, p, q in sorted(near, reverse=True)[:15]:
-        lines.append(f"- {b:.3f}: \"{p}\"  ↔  \"{q}\"")
+    lines += ["", "## Closest val/test prompts to train (cosine)", ""]
+    for r in sorted(leak["rows"], key=lambda r: -r["cosine"])[:15]:
+        lines.append(f"- {r['cosine']:.3f} [{r['diagram_type']}]: \"{r['prompt']}\"  ↔  \"{r['near']}\"")
     (out / "summary.md").write_text("\n".join(lines) + "\n")
     print(f"wrote {out}/train.parquet, train.csv, dropped.jsonl, prompt_type_mismatches.jsonl, summary.md")
