@@ -189,7 +189,11 @@ The parser can't be wrong relative to the code, but the **code can be wrong rela
   - entity kind + categorical attrs (shape, status, annotation): softmax heads, masked by type
   - **Labels (decided):** predicted by Part 1, using the two pieces below. The alternative (the renderer writes labels) is rejected: under the strict bottleneck the renderer never sees the description, so it couldn't know the label text.
   - **label embedding**: linear → 1024-d, trained to match the frozen Qwen3 embedding of the gold label (cosine). Cheap, used in the matching cost.
-  - **label decoder**: a small shared decoder (2 layers, Qwen vocab) prefixed with the slot vector and cross-attending to H, so it can copy words from the description. It writes labels (≤ 16 tokens) and **free-text attrs** (class members, ER attribute blocks, gantt timing; max length set from the p99 measured in PR 2–3). Run only on matched slots during training.
+  - **label decoder**: a small shared decoder (2 layers, Qwen vocab) prefixed with the slot vector and cross-attending to H, so it can copy words from the description. It writes labels and **free-text attrs** (class members, ER attribute blocks, gantt timing). Run only on matched slots during training.
+    - **Length caps (decided 2026-11-24):** labels **16** Qwen tokens, free-text attrs **64**. Longer targets are **cut at the cap**; the graph itself is kept.
+    - **Measured on v4:**
+      - Labels: p99 ≤ 11 per type. About 30 of ~180k labels are longer than 16 (sequence messages 20, ER 4, a few in flowchart/state), with a max of 22.
+      - Free-text attrs: class member blocks have p99 43 and max 99, and 4 of 13,309 are longer than 64. ER attribute blocks (max 33) and gantt timing (max 44) always fit.
 - **Pair head:** MLP([q_i; q_j; q_i⊙q_j]) → relation kind (K+1, incl. "none"), ordered pairs so direction is explicit. Categorical relation attrs (e.g. ER/class cardinalities) are extra small heads on the pair vector. Relation labels reuse the label decoder on the pair vector.
 - **Graph type head** (pooled H → diagram type) plus small heads for categorical graph attrs (e.g. flowchart direction).
 
