@@ -12,11 +12,11 @@ data:
     - name: Deep-Mermaid-SCJ/MermaidDatasetFixed
       config: null
       splits: {train: train, val: null, test: null}   # one HF split; rows are assigned by split_field
-      split_field: split                              # frozen train/val/test column (val/test = v2's seeded split)
+      split_field: split                              # group-aware leak-free train/val/test column (v4)
       text_field: prompt
       code_field: output
       type_field: diagram_type                        # stored label; null -> infer from code
-      revision: 32e2d2315b295b11538ebc705c7063461f0f6613  # pinned HF dataset commit (tag v3)
+      revision: 3de5c9c76ec5b4b01b8a2b20833ad89ff137226c  # pinned HF dataset commit (tag v4)
   split_ratios: [0.8, 0.1, 0.1]
   split_seed: 0                                       # separate from top-level seed: test set stays fixed
   max_src_len: 128
