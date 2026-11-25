@@ -6,32 +6,12 @@
 //
 // Output order matches input order. Every exception from mermaid.parse()
 // counts as invalid; one bad diagram never stops the batch. Empty code is
-// invalid. Mermaid's own logging is redirected to stderr so stdout stays
-// pure JSONL. Called by deep_mermaid/eval/mermaid_validity.py.
+// invalid. Called by deep_mermaid/eval/mermaid_validity.py.
 
 import readline from "node:readline";
-import { JSDOM } from "jsdom";
+import { firstLine, loadMermaid } from "./dom.mjs";
 
-// Keep stdout for results only.
-for (const level of ["log", "info", "warn", "debug", "trace"]) {
-  console[level] = (...args) => process.stderr.write(args.join(" ") + "\n");
-}
-
-// mermaid.parse() needs a DOM in Node: without one, class/state/mindmap/gantt
-// throw "DOMPurify.addHook is not a function". Must be set before importing.
-const dom = new JSDOM("<!doctype html><html><body></body></html>");
-globalThis.window = dom.window;
-globalThis.document = dom.window.document;
-// Sequence `box` blocks call `new Option()` to parse colors when window.CSS is missing.
-globalThis.Option = dom.window.Option;
-
-const mermaid = (await import("mermaid")).default;
-mermaid.initialize({ startOnLoad: false, logLevel: "fatal" });
-
-function firstLine(err) {
-  const msg = String(err?.message ?? err ?? "unknown error");
-  return msg.split("\n", 1)[0].trim() || "unknown error";
-}
+const mermaid = await loadMermaid();
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of rl) {
