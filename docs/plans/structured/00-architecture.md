@@ -195,6 +195,7 @@ The parser can't be wrong relative to the code, but the **code can be wrong rela
       - Labels: p99 ≤ 11 per type. About 30 of ~180k labels are longer than 16 (sequence messages 20, ER 4, a few in flowchart/state), with a max of 22.
       - Free-text attrs: class member blocks have p99 43 and max 99, and 4 of 13,309 are longer than 64. ER attribute blocks (max 33) and gantt timing (max 44) always fit.
 - **Pair head:** MLP([q_i; q_j; q_i⊙q_j]) → relation kind (K+1, incl. "none"), ordered pairs so direction is explicit. Categorical relation attrs (e.g. ER/class cardinalities) are extra small heads on the pair vector. Relation labels reuse the label decoder on the pair vector.
+  - **Self-edges are kept (decided 2026-11-24), so the pair head also scores the diagonal `(i, i)`.** On v4, about 120 diagrams (~0.7%) have one: state 89 (self-transitions like `Polling --> Polling : retry`), class 21, ER 10, flowchart 3. Sequence self-messages are not self-edges: a message is its own entity, linked to its participant by one `self` relation.
 - **Graph type head** (pooled H → diagram type) plus small heads for categorical graph attrs (e.g. flowchart direction).
 
 ## 6. Part 2: Graph-to-Mermaid renderer
@@ -204,9 +205,21 @@ The parser can't be wrong relative to the code, but the **code can be wrong rela
 - **Graph encoder:** 2–3 Transformer layers over that sequence with slot-ID embeddings. A decoder with the **same architecture** as the baseline (6 layers, Qwen vocab, `modeling/decoder.py`) cross-attends to it. Generation and the KV cache are reused as code.
 - **Trained from scratch (decided):** no weights come from the trained baseline. The structure-aware model is fully independent, so the comparison with the baseline is clean.
 - **Shared embeddings:** the graph encoder and the renderer decoder share one token embedding, since graph labels use the same Qwen tokens.
-- **Target code (decided):** reference code with **hidden** node IDs renamed to `n0, n1, …` in the canonical order (§4), since the graph doesn't carry the original IDs (they're arbitrary and never drawn).
-  - **Only IDs that aren't displayed** are renamed: flowchart node IDs, state IDs with a separate description (`state "Waiting" as s1`), sequence participant aliases, gantt task IDs. Names that *are* the visible label (class names, ER entity names, plain state and participant names) are kept.
-  - `canonicalize_ids(code)` in `deep_mermaid/graph/canonical.py`: extracts the graph, then replaces IDs only in ID positions, never inside labels.
+- **Target code (decided):** reference code with node IDs renamed to `n0, n1, …` in the canonical order (§4), since the graph doesn't carry the original IDs (they're arbitrary and never drawn). Styling, notes and comments are also removed. Updated by PR 2 (plan 002, decisions 10 and 12) and PR 3:
+  - **Hidden IDs are renamed:**
+    - flowchart node and subgraph IDs with a label (`A[Start]` → `n0[Start]`)
+    - state IDs with a description (`state "Waiting" as s1`)
+    - choice/fork/join states (they show no text)
+    - mindmap nodes with brackets (`A[Branch]`)
+    - sequence participant aliases (`participant A as Alice`)
+    - gantt task IDs, including inside `after` references
+  - **Shown flowchart IDs are renamed too, with the label written in:** a bare node `A` becomes `n0["A"]`, and an untitled subgraph `subgraph Outer` becomes `subgraph n2["Outer"]`. The diagram shows the same text, and every flowchart node is `n{i}`.
+  - **Kept as written:**
+    - names that are the visible label: class names, ER entity names, plain state names, plain participant names
+    - default-shape mindmap nodes, whose only syntax is their bare text
+    - gantt tasks without an ID
+  - **Removed from the target code:** styling (`classDef`, `class`, `:::`, `style`, `linkStyle`, `click`), notes, `%%` comments, mindmap icons, and sequence activations and boxes. The graph can't express them, so a renderer that draws only what the graph says would otherwise learn to invent them.
+  - `canonicalize_ids(codes)` in `deep_mermaid/graph/canonical.py`: finds ID positions with **Mermaid's own lexer** (so text inside labels is never touched), renames them, and re-extracts the result to verify it matches the original graph. If not, the original code is kept, and the failure is counted. On v4 it succeeds for 100% of flowchart, state and mindmap diagrams.
   - **Metrics:** BLEU/chrF/exact match are computed on renamed code for **every** model, baseline included (references and predictions both renamed). Raw-reference numbers go in the appendix.
   - **Unparseable outputs** can't be renamed and are scored as written.
 - **Faithful renderer (decided):** trained on **gold graphs only**, so it learns to write exactly what the graph says.
