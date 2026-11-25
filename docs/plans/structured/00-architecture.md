@@ -9,7 +9,7 @@ description ──► Qwen3-Embedding (frozen, cached) ──► H ∈ R^{S×102
                                                      │
                      type head (pooled H) ──► τ ─────┤ (conditioning)
                                                      ▼
-                     Part 1: structural prediction module (N=48 learned queries, 6-layer DETR-style decoder)
+                     Part 1: structural prediction module (N=60 learned queries, 6-layer DETR-style decoder)
                        per slot i:  exist p_i · entity kind · label · attrs
                        per pair (i,j): relation kind (incl. "none") · edge label · attrs
                                                      │  threshold + decode labels
@@ -37,7 +37,9 @@ Current `MermaidDatasetFixed` (before PR 1 adds data, §4c):
 | state | 498 | 6 / 12 / 13 | states |
 | mindmap | 135 | 21 / 21 / 25 | ~14 test examples |
 
-- **N = 48 queries** leaves headroom over the largest diagrams (~26 entities). Pair head: 48×48 = 2,304 pairs, still cheap. PR 2–3 re-measure the exact entity counts with the real extractor.
+- **N = 60 queries, with a cap of 48 entities per graph (decided 2026-11-24).** Part 1 ignores graphs with more than 48 entities, so every graph it trains on has at least 12 spare slots. Pair head: 60×60 = 3,600 pairs, still cheap.
+  - **Measured on v4 (PR 2–3):** only mindmaps exceed 48 entities, about 15–25 of 1,106 (max 77, p99 51), roughly 0.1% of the dataset. The largest of the other types: sequence ~46, state 35, gantt ~30, flowchart 22, class 14, ER 13.
+  - **The rows stay in the dataset.** The cap is applied when Part 1 loads its data (PR 5), which logs how many graphs it skipped. The baseline and Part 2 (the renderer) use every row.
 - After PR 1, every type has ≥ 1,000 rows (§4c). One model is trained on all 7 types together.
 - **Mindmap test has only 14 real rows**, so its score is noisy. Report it with that caveat (e.g. a bootstrap interval).
 
@@ -181,7 +183,7 @@ The parser can't be wrong relative to the code, but the **code can be wrong rela
 ## 5. Part 1: structural prediction module
 
 - **Input memory:** H (cached) + a type embedding τ prepended as one extra memory token.
-- **Queries:** N=48 learned embeddings (+ τ added), 6-layer Transformer decoder, d=512, cross-attends to H. Aux losses after every layer (DETR deep supervision).
+- **Queries:** N=60 learned embeddings (+ τ added; graphs over 48 entities are skipped, §2), 6-layer Transformer decoder, d=512, cross-attends to H. Aux losses after every layer (DETR deep supervision).
 - **Per-slot heads:**
   - existence: sigmoid
   - entity kind + categorical attrs (shape, status, annotation): softmax heads, masked by type
@@ -237,7 +239,7 @@ The parser can't be wrong relative to the code, but the **code can be wrong rela
 
 These back the paper's "diagnose structure vs. syntax errors separately" claim, so the paper needs them eventually.
 
-**Later ablations:** no type conditioning; N ∈ {32, 48, 64}. **Stretch, if time allows:** renderer with description access (issue #20).
+**Later ablations:** no type conditioning; N ∈ {48, 60, 80}. **Stretch, if time allows:** renderer with description access (issue #20).
 
 ## 9. Proposed PRs (each with its own plan PR first)
 

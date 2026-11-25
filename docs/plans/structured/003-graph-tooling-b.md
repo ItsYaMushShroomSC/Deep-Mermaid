@@ -156,7 +156,7 @@ Estimated size: ~1,300 lines, about 40% of it tests.
 ## Risks and things to check (owner checklist)
 - [ ] **Decisions 3 (`self`) and 4 (participant `order`, accepted) extend the architecture's table.** Tell the architecture owner.
 - [ ] **Class member text round-trip** (decision 10) is the most likely source of failures.
-- [ ] **N = 48:** sequence reaches 46 entities, and mindmap (PR 2) 77. Raise this with the PR 5 owner.
+- [ ] **Entity cap (decided: N = 60 slots, graphs over 48 entities skipped by Part 1, architecture §2).** Sequence reaches ~46 entities, just under the cap, so re-check with the real extractor: anything over 48 is skipped by Part 1 too. The round-trip report should print how many graphs per type exceed 48.
 - [ ] **Free-text attr length** (~100 tokens max for class members) needs its own decoder cap in PR 5.
 - [ ] **The gantt `addTask` hook relies on Mermaid internals** (a method name on a shared object). The snapshot test covers it.
 
