@@ -149,7 +149,7 @@ types:
       subgraph: []
     relation_kind_attrs:
       contains: []
-      dotted:
+      other:
       - both_ends
       - head
       solid:
@@ -319,3 +319,11 @@ types:
     relation_kind_attrs:
       contains: []
       transition: []
+label_fields:
+- label
+- relation_label
+- members
+- attributes
+- timing
+- title
+- excludes

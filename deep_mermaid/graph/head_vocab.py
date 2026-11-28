@@ -60,6 +60,12 @@ def _union(per_type: dict[str, list], types: list[str], first: list | None = Non
     return Head(values, masks)
 
 
+def label_fields(types: list[str]) -> list[str]:
+    """Label-decoder fields from the code's FREE_TEXT: label, relation_label, then free-text attrs."""
+    free = [n for t in types for part in ("entity", "graph") for n in FREE_TEXT.get(t, {}).get(part, [])]
+    return [LABEL, REL_LABEL, *dict.fromkeys(free)]
+
+
 @dataclass
 class HeadVocab:
     types: list[str]  # diagram types, index = type id
@@ -106,7 +112,15 @@ class HeadVocab:
             names = sorted({n for v in tv.values() for n in v[section]})
             return {n: _union(keys(section, n), types) for n in names}
 
-        free = [n for t in types for part in ("entity", "graph") for n in FREE_TEXT.get(t, {}).get(part, [])]
+        fields = label_fields(types)
+        if "label_fields" in vocab:  # saved with the vocab (and so with every checkpoint): ids stay fixed
+            saved = list(vocab["label_fields"])
+            missing = [f for f in fields if f not in saved]
+            if missing:
+                raise ValueError(f"free-text fields {missing} are not in this vocab's label_fields {saved}; "
+                                 "a model trained with it can't write them (rebuild the vocab and retrain)")
+            fields = saved
+        vocab = {**vocab, "label_fields": fields}
         return cls(
             types=types,
             entity_kind=_union(keys("entity_kinds"), types),
@@ -114,7 +128,7 @@ class HeadVocab:
             entity_attrs=attr_heads("entity_attrs"),
             relation_attrs=attr_heads("relation_attrs"),
             graph_attrs=attr_heads("graph_attrs"),
-            fields=[LABEL, REL_LABEL, *dict.fromkeys(free)],
+            fields=fields,
             entity_kind_attrs={t: v.get("entity_kind_attrs", {}) for t, v in tv.items()},
             relation_kind_attrs={t: v.get("relation_kind_attrs", {}) for t, v in tv.items()},
             raw=vocab,

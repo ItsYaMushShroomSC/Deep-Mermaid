@@ -14,6 +14,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from scipy.optimize import linear_sum_assignment
+from torch.utils.checkpoint import checkpoint
 
 from deep_mermaid.config import Part1Config
 from deep_mermaid.contracts import IGNORE_INDEX
@@ -211,8 +212,21 @@ class Part1Criterion:
         gt = batch.graph_text
         if len(gt):
             groups.append((so.graph_vec[gt.owner], gt.owner, gt))
+        # Each row cross-attends to its own example's memory, so the decoder sees a (rows, 1+S, D)
+        # copy. Chunks are checkpointed while training: only one chunk's activations (memory copy,
+        # attention, vocab logits) exist at a time, and backward recomputes them.
+        C = self.cfg.text_chunk
         for prefix, ex, tb in groups:
-            s, k = dec.token_loss_sum(prefix, tb.field, tb.tokens_in, tb.labels,
-                                      out.memory[ex], out.memory_mask[ex])
-            total, n_tok = total + s, n_tok + k
+            for a in range(0, len(tb), C):
+                sl = slice(a, a + C)
+                args = (prefix[sl], tb.field[sl], tb.tokens_in[sl], tb.labels[sl], ex[sl])
+
+                def chunk_loss(p, f, ti, lb, e):
+                    return dec.token_loss_sum(p, f, ti, lb, out.memory[e], out.memory_mask[e])[0]
+
+                if torch.is_grad_enabled() and model.training:
+                    s = checkpoint(chunk_loss, *args, use_reentrant=False)
+                else:
+                    s = chunk_loss(*args)
+                total, n_tok = total + s, n_tok + int((tb.labels[sl] != IGNORE_INDEX).sum())
         return total / max(n_tok, 1)

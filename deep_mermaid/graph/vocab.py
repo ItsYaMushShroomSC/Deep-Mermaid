@@ -42,6 +42,14 @@ def _fold(counter: Counter, min_count: int) -> dict:
     return out
 
 
+def _fold_kind_attrs(kind_attrs: dict[str, set], kinds: dict) -> dict[str, list[str]]:
+    """Attrs per kind, with folded (rare) kinds merged into ``other``, matching the kind head."""
+    out: dict[str, set] = {}
+    for k, attrs in kind_attrs.items():
+        out.setdefault(k if k in kinds and k != OTHER else OTHER, set()).update(attrs)
+    return {k: sorted(v) for k, v in sorted(out.items())}
+
+
 def build_vocab(graphs: list[Graph], min_count: int = 5) -> dict:
     """Count kinds and categorical attr values per diagram type."""
     by_type: dict[str, dict] = {}
@@ -72,20 +80,22 @@ def build_vocab(graphs: list[Graph], min_count: int = 5) -> dict:
         for k in cat["graph"]:
             if k in g.attrs:
                 t["graph_attrs"][k][g.attrs[k]] += 1
-    return {
-        name: {
+    out = {}
+    for name, t in sorted(by_type.items()):
+        ek, rk = _fold(t["entity_kinds"], min_count), _fold(t["relation_kinds"], min_count)
+        out[name] = {
             "graphs": t["graphs"],
-            "entity_kinds": _fold(t["entity_kinds"], min_count),
-            "relation_kinds": _fold(t["relation_kinds"], min_count),
+            "entity_kinds": ek,
+            "relation_kinds": rk,
             "entity_attrs": {k: _fold(c, min_count) for k, c in t["entity_attrs"].items()},
             "relation_attrs": {k: _fold(c, min_count) for k, c in t["relation_attrs"].items()},
             "graph_attrs": {k: _fold(c, min_count) for k, c in t["graph_attrs"].items()},
-            # Which attrs each kind carries (categorical and free text), so a decoded entity gets the right ones.
-            "entity_kind_attrs": {k: sorted(v) for k, v in sorted(t["entity_kind_attrs"].items())},
-            "relation_kind_attrs": {k: sorted(v) for k, v in sorted(t["relation_kind_attrs"].items())},
+            # Which attrs each kind carries (categorical and free text), so a decoded entity gets the right
+            # ones. Keyed like the kind head: rare kinds are under `other`.
+            "entity_kind_attrs": _fold_kind_attrs(t["entity_kind_attrs"], ek),
+            "relation_kind_attrs": _fold_kind_attrs(t["relation_kind_attrs"], rk),
         }
-        for name, t in sorted(by_type.items())
-    }
+    return out
 
 
 def load_vocab(path: str | Path = DEFAULT_VOCAB) -> dict:

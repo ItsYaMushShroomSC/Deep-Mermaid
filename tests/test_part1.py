@@ -377,3 +377,62 @@ def test_chunked_decoding_matches_one_chunk(trained):
     finally:
         part1_decode.greedy_text.__defaults__ = (orig,)
     assert [p.graph.to_json() for p in one] == [p.graph.to_json() for p in small]
+
+
+# ------------------------------------------------------------- hardening (PR 5d)
+
+def test_text_loss_is_the_same_in_chunks(hv):
+    its = items(hv)
+    table, index = label_table(its)
+    b = GraphCollator(SPECIALS, table, index)(its)
+    model = tiny_model(hv)
+    model.train()
+    losses, grads = [], []
+    for chunk in (512, 2):  # one chunk vs. checkpointed chunks of 2 rows
+        model.cfg.text_chunk = chunk
+        model.zero_grad()
+        out = model(b, criterion=Part1Criterion(model.cfg))
+        out.loss.backward()
+        losses.append(out.parts["text"].item())
+        grads.append(model.label_decoder.token_emb.weight.grad.clone())
+    model.cfg.text_chunk = 512
+    assert losses[0] == pytest.approx(losses[1], rel=1e-5)
+    assert torch.allclose(grads[0], grads[1], atol=1e-6)
+
+
+def test_loss_without_type_ids_uses_the_gold_type(hv):
+    b = GraphCollator(SPECIALS)(items(hv))
+    model = tiny_model(hv)
+    out = model(b, criterion=Part1Criterion(model.cfg))
+    assert torch.equal(out.type_ids, b.type_ids) and out.loss.item() < 1e3  # no -1e9-masked gold class
+
+
+def test_collator_tolerates_labels_missing_from_the_cache(hv, caplog):
+    its = items(hv)
+    table, index = label_table(its)
+    del index["Idle"]
+    b = GraphCollator(SPECIALS, table, index)(its)
+    assert torch.all(b.ent_label_emb[8] == 0) and bool(b.ent_has_label[8])  # still "has a label"
+    assert "no cached embedding" in caplog.text
+
+
+def test_kind_attrs_follow_the_folded_kinds():
+    from deep_mermaid.graph.vocab import build_vocab
+
+    common = Relation(0, 1, "solid", "", {"head": "arrow", "both_ends": False})
+    rare = Relation(1, 0, "dotted", "", {"head": "open", "both_ends": True})
+    g = Graph("flowchart", {"direction": "TB"}, [Entity("node", "A", {"shape": "rect"}),
+                                                Entity("node", "B", {"shape": "rect"})], [common])
+    v = build_vocab([g] * 5 + [Graph(g.diagram_type, g.attrs, g.entities, [common, rare])])["flowchart"]
+    assert "dotted" not in v["relation_kinds"] and set(v["relation_kind_attrs"]) == {"solid", "other"}
+    assert v["relation_kind_attrs"]["other"] == ["both_ends", "head"]
+
+
+def test_label_fields_are_fixed_by_the_saved_vocab(hv):
+    raw = {**hv.raw, "label_fields": ["label", "relation_label", "timing", "members", "attributes",
+                                      "title", "excludes"]}
+    reordered = HeadVocab.from_vocab(raw)
+    assert reordered.field_id("timing") == 2  # the saved order wins over the code's
+    assert HeadVocab.from_vocab(raw).raw["label_fields"] == raw["label_fields"]
+    with pytest.raises(ValueError, match="not in this vocab's label_fields"):
+        HeadVocab.from_vocab({**hv.raw, "label_fields": ["label", "relation_label"]})
