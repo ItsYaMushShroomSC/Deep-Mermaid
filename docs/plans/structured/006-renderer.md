@@ -21,35 +21,34 @@ After this PR:
 
 | Type | Rows | Graph input p50 / p99 / max | Over 512 | Target code p50 / p99 / max | Over 512 |
 |---|---|---|---|---|---|
-| flowchart | 4,238 | 64 / 150 / 244 | 0 | 57 / 145 / 232 | 0 |
-| sequence | 3,086 | 142 / 586 / 751 | 80 | 96 / 397 / 505 | 0 |
-| class | 2,307 | 107 / 340 / 384 | 0 | 140 / 474 / 511 | 0 |
-| state | 2,056 | 77 / 332 / 469 | 0 | 82 / 316 / 390 | 0 |
-| ER | 1,086 | 80 / 296 / 363 | 0 | 100 / 400 / 497 | 0 |
-| gantt | 906 | 182 / 495 / 556 | 4 | 143 / 468 / 515 | 2 |
-| mindmap | 862 | 124 / 416 / 458 | 0 | 61 / 250 / 325 | 0 |
+| flowchart | 4,238 | 54 / 125 / 202 | 0 | 57 / 145 / 232 | 0 |
+| sequence | 3,086 | 100 / 408 / 511 | 0 | 96 / 397 / 505 | 0 |
+| class | 2,307 | 99 / 313 / 355 | 0 | 140 / 474 / 511 | 0 |
+| state | 2,056 | 62 / 245 / 343 | 0 | 82 / 316 / 390 | 0 |
+| ER | 1,086 | 74 / 278 / 339 | 0 | 100 / 400 / 497 | 0 |
+| gantt | 906 | 164 / 378 / 422 | 0 | 143 / 468 / 515 | 2 |
+| mindmap | 862 | 99 / 330 / 367 | 0 | 61 / 250 / 325 | 0 |
 
 - "Graph input" is estimated with the serialization below: 1 token per structural marker, labels and free text as Qwen tokens.
-- **Sequence graphs are long:** each message brings `from`, `to` and `next` relations. So the graph encoder gets **1,024 positions**, not 512.
+- **Sequence graphs are the longest:** each message brings `from`, `to` and `next` relations. A flat list (`<e> <src> <kind> <tgt>`, 4 tokens per relation) put 84 train rows over 512 (sequence max 751). Writing each relation inside its source entity's block (2 tokens) brings train to 0 over 512, and all splits to 6 (sequence, max 536).
+- So the graph encoder gets **1,024 positions**: headroom for those 6 rows and for predicted graphs, which can have more entities and relations than gold ones. Nothing is dropped or cut.
 - **Target code** fits the baseline's 512 cap except for 2 gantt rows. They are dropped, the same rule as the baseline (`max_tgt_len`).
 
 ## Serialization (architecture §6)
 
 ```
 <bos> <type=flowchart> <g:direction> <TD>
-<n0> <kind:node> <shape:rect> Service A
-<n1> <kind:node> <shape:diamond> Ready?
+<n0> <kind:node> <shape:rect> Service A <rel:arrow> <n1>
+<n1> <kind:node> <shape:diamond> Ready? <rel:arrow> <n3> <lbl> Yes <rel:arrow> <n2>
 …
-<e> <n0> <rel:arrow> <n1>
-<e> <n1> <rel:arrow> <n3> <lbl> Yes
 <eos>
 ```
 
-- **Structural tokens are new tokens**, appended after the Qwen vocab: `<type=…>`, `<n0>`…`<n59>`, `<e>`, `<lbl>`, one per field name, and one per categorical value from `vocab.yaml` (kinds, shapes, cardinalities, …). About 300 tokens in all.
+- **Structural tokens are new tokens**, appended after the Qwen vocab: `<type=…>`, `<n0>`…`<n59>`, `<lbl>` (relation label), one per field name, and one per categorical value from `vocab.yaml` (kinds, shapes, cardinalities, …). About 300 tokens in all.
 - **Labels and free-text attrs** (class members, ER attributes, gantt timing, titles) are written in **Qwen tokens** after their field marker, so the decoder can copy them into the code.
-- **Order:** graph attrs, then entities in index order, then relations sorted by `(src, tgt)` as `canonicalize` leaves them.
+- **Order:** graph attrs, then entities in index order. Each entity's block is its kind, attrs and label, then its **outgoing relations** (kind, target slot, attrs, label), sorted by target as `canonicalize` leaves them. The source is the block itself, so it isn't written again.
 - **Unknown values** (not in `vocab.yaml`) become that field's `other` token, as in Part 1. Values seen fewer than 5 times in train are already `other` there.
-- **Slot-ID embedding:** every token of entity `i`'s block gets slot embedding `i` added. Relation tokens `<n_i>` share it. This is the "slot-ID embedding" of architecture §6.
+- **Slot-ID embedding:** every token of entity `i`'s block gets slot embedding `i` added, its outgoing relations included. A target token `<n_j>` gets slot embedding `j`, so it links to entity `j`'s block. This is the "slot-ID embedding" of architecture §6.
 - `deep_mermaid/graph/serialize.py`: `serialize(graph, hv, tokenizer) -> (ids, slot_ids)`. It works on any `Graph`, gold or predicted, so PR 7 needs nothing new.
 
 ## Model
@@ -97,7 +96,7 @@ graph tokens ─► shared embedding (Qwen vocab + ~300 structural) + position +
 
 ## Decisions (2026-11-28, all with the recommended option)
 1. **Structural markers are new tokens** built from `vocab.yaml`, not plain Qwen text (`shape=rect`). Plain text would pass unseen values through but make inputs ~2–3× longer (sequence p99 over 1,500).
-2. **Graph input cap: 1,024 positions.** Keeping 512 would drop 84 train rows (80 sequence), and from Part 1 and the baseline too, since all three use the same rows.
+2. **Relations go inside their source entity's block, and the graph input cap is 1,024 positions** (updated 2026-11-28). With a flat relation list, 512 positions would drop 84 train rows (80 sequence), and from Part 1 and the baseline too, since all three use the same rows. The grouped layout leaves 6 rows over 512 in all splits, and 1,024 keeps those as well. Long rows are not filtered out: they are the largest sequence diagrams, and dropping them would make the task look easier.
 3. **Greedy decoding by default**: the renderer transcribes a graph, it doesn't write freely. The baseline samples at temperature 1.0; PR 7 reports both models at the same settings.
 4. **One code PR** (~800 lines, within our usual size).
 5. **Rule-based reference in the training check**: cheap, and it gives the bar for architecture Q3 before PR 7.
