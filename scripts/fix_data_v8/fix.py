@@ -31,13 +31,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts" / "add_graphs"))
 
-from build import build_columns  # noqa: E402
+
+def _load(name: str, path: Path):
+    """Import a script by path under a unique module name (`build` is also scripts/expand_dataset/build.py)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+build_columns = _load("add_graphs_build", ROOT / "scripts" / "add_graphs" / "build.py").build_columns
 
 from deep_mermaid.eval.mermaid_validity import validate_mermaid  # noqa: E402
 from deep_mermaid.graph.checks import (  # noqa: E402
-    CAPITAL_CLASS, CLASS_REL, GENERIC_ANGLE, STATE_PIPE, _multiword, check_row, state_endpoints,
+    CAPITAL_CLASS, CLASS_REL, GENERIC_ANGLE, _multiword, check_row, state_endpoints, top_level_lines,
 )
 from deep_mermaid.graph.extract import extract_graphs  # noqa: E402
 
@@ -56,8 +65,15 @@ def fix_state_semicolon(code: str) -> str:
         if head:  # `stateDiagram-v2 [*] --> A; A --> B`: the header gets its own line
             out.append(head.group(1))
             ln, indent = indent + "  " + head.group(2), indent + "  "
-        parts = [p.strip() for p in ln.split(";")] if "-->" in ln else [ln.rstrip()]
-        out += [indent + p if i else (ln[:len(indent)] + p if p else "") for i, p in enumerate(parts) if p or i == 0]
+        if "-->" in ln:
+            stmts, label = (ln.split(":", 1) + [None])[:2] if ":" in ln else (ln, None)
+            parts = [p.strip() for p in stmts.split(";")]
+            parts = [p for p in parts if p] or [""]
+            if label is not None:  # `A --> B : wait; retry` keeps its label; only a trailing `;` goes
+                parts[-1] = f"{parts[-1]} :{label.rstrip().rstrip(';').rstrip()}"
+        else:
+            parts = [ln.rstrip()]
+        out += [indent + p for p in parts]
     return "\n".join(x for x in out if x.strip() or not x)
 
 
@@ -67,6 +83,8 @@ def fix_state_pipe(code: str) -> str:
         if not m:
             return ln
         indent, a, label, b = m.groups()
+        if ":" in b and label.strip():
+            raise ValueError("edge has both a |label| and a : label")
         return f"{indent}{a} --> {b}" + (f" : {label.strip()}" if label.strip() else "")
     return "\n".join(line(ln) for ln in code.split("\n"))
 
@@ -108,7 +126,10 @@ def fix_state_multiword(code: str) -> str:
 # --- class ---------------------------------------------------------------------------
 
 def fix_class_capital(code: str) -> str:
-    return CAPITAL_CLASS.sub(r"\1class\2", code)
+    lines = code.split("\n")
+    for i, ln in top_level_lines(code):
+        lines[i] = CAPITAL_CLASS.sub(r"\1class\2", ln)
+    return "\n".join(lines)
 
 
 def fix_class_multiword(code: str) -> str:
@@ -209,13 +230,22 @@ def main() -> None:
                 drop[i] = f"state names missing after the fix: {sorted(missing)}"
     fixed = {i: c for i, c in fixed.items() if i not in drop}
 
+    try:
+        graph_json, renamed = build_columns(list(fixed.values()))
+    except SystemExit:  # find the rows that fail the graph-column checks, drop them, and rebuild
+        for i in list(fixed):
+            try:
+                build_columns([fixed[i]])
+            except SystemExit as e:
+                drop[i] = f"graph columns: {e}"
+                del fixed[i]
+        graph_json, renamed = build_columns(list(fixed.values()))
     log = [{"split": df.at[i, "split"], "source": df.at[i, "source"], "source_id": df.at[i, "source_id"],
             "diagram_type": types[i], "issues": issues[i], "before": codes[i], "after": c} for i, c in fixed.items()]
     drops = [{"split": df.at[i, "split"], "source": df.at[i, "source"], "source_id": df.at[i, "source_id"],
               "diagram_type": types[i], "issues": issues[i], "reason": why, "prompt": df.at[i, "prompt"],
               "output": codes[i]} for i, why in drop.items()]
 
-    graph_json, renamed = build_columns(list(fixed.values()))
     for (i, new), g, rn in zip(fixed.items(), graph_json, renamed):
         if df.at[i, "fix_method"] == "orig":
             df.at[i, "fix_method"] = "rules"

@@ -52,14 +52,42 @@ def _multiword(name: str) -> bool:
 _CLASS_ARROW = r"(?:<\|--|--\|>|\*--|--\*|o--|--o|-->|<--|\.\.>|<\.\.|\.\.\|>|<\|\.\.|--|\.\.)"
 _CARD = r'(?:"[^"]*"\s*)?'
 CLASS_REL = re.compile(rf"^(\s*)([A-Za-z_][\w ]*?)(\s*{_CARD}{_CLASS_ARROW}\s*{_CARD})([A-Za-z_][\w ]*?)(\s*(?::.*)?)$")
-CAPITAL_CLASS = re.compile(r"^(\s*)Class(\s+)(?=\w)", re.MULTILINE)
+CAPITAL_CLASS = re.compile(r"^([ \t]*)Class([ \t]+)(?=\w)")  # per line, outside class bodies (see top_level_lines)
 
-GENERIC_ANGLE = re.compile(r"(?<![<\w-])([A-Za-z_]\w*)<([A-Za-z_][\w, ~]*)>")  # List<Item>, not <<interface>>
+_HTML_TAGS = r"(?:br|b|i|u|s|em|strong|sub|sup|small|code|p|span|div|a|font|hr)\b"
+GENERIC_ANGLE = re.compile(rf"(?<![<\w-])([A-Za-z_]\w*)<(?!/?{_HTML_TAGS})([A-Za-z_][\w, ~]*)>")  # List<Item>, not <<interface>> or <br>
+
+
+def top_level_lines(code: str) -> list[tuple[int, str]]:
+    """(index, line) of the lines outside `{ ... }` class bodies."""
+    out, depth = [], 0
+    for i, ln in enumerate(code.split("\n")):
+        if depth == 0:
+            out.append((i, ln))
+        depth = max(0, depth + ln.count("{") - ln.count("}"))
+    return out
 
 # --- flowchart -----------------------------------------------------------------------
 
 # A node definition `ID[label]`, `ID(label)`, `ID{label}`, ... The ID has no `-`, so arrows aren't read as IDs.
-_FLOW_DEF = re.compile(r"(?<![\w-])([A-Za-z_]\w*)\s*(?:\[\[|\(\(|\{\{|\[|\(|\{)\s*\"?([^\]\)\}\"\n]+?)\"?\s*(?:\]\]|\)\)|\}\}|\]|\)|\})")
+_FLOW_DEF = re.compile(r"(?<![\w-])([A-Za-z_]\w*)\s*[\[\(\{]+[/\\]?\s*(Q\d+|[^\]\)\}\[\(\{\n]+?)\s*[/\\]?[\]\)\}]+")
+_QUOTED = re.compile(r'"[^"\n]*"')
+_EDGE_LABEL = re.compile(r"\|[^|\n]*\|")
+
+
+def flow_definitions(code: str) -> dict[str, set[str]]:
+    """Node ID -> the labels it is defined with. Quoted text is masked first (so `f(x)` inside a
+    label is not a node) and compared by content; `|edge labels|` are removed."""
+    quoted: list[str] = []
+    def mask(m):
+        quoted.append(m.group(0)[1:-1].strip())
+        return f"Q{len(quoted) - 1}"
+    code = _QUOTED.sub(mask, _EDGE_LABEL.sub(" ", code))
+    labels: dict[str, set[str]] = defaultdict(set)
+    for i, lab in _FLOW_DEF.findall(code):
+        lab = lab.strip()
+        labels[i].add(quoted[int(lab[1:])] if re.fullmatch(r"Q\d+", lab) else lab)
+    return labels
 
 # --- lost words ------------------------------------------------------------------------
 
@@ -69,6 +97,7 @@ _ARROW_LETTERS = re.compile(r"-+[x)](?=[\w\s])|(?<![\w])o(?=--)|(?<=--)o(?![\w])
 _ER_CARD = re.compile(r"(?<![\w])[|}{o]{1,2}(?:--|\.\.)[|}{o]{1,2}(?![\w])")  # `||--o{`, `o{--||`
 _ARROWS = re.compile(r"[-.=<>|*+~]{2,}")
 _INIT = re.compile(r"%%\{.*?\}%%", re.S)
+_COMMENT_LINE = re.compile(r"^\s*%%.*$", re.M)  # strip_styling keeps line 0, which can be a comment
 KEYWORDS = {  # Mermaid syntax words, never content
     "flowchart": "graph flowchart td tb bt rl lr subgraph end direction",
     "stateDiagram": "statediagram v2 state as direction tb lr end",
@@ -94,11 +123,14 @@ def _graph_words(g: Graph) -> set[str]:
 
 def lost_words(code: str, diagram_type: str, result: ExtractResult) -> list[str]:
     """Words of the code that appear nowhere in the graph. Empty when the extractor dropped a
-    counted feature (a duplicate relation, a note, ...), since those explain a loss."""
-    if result.graph is None or any(result.dropped.values()):
+    feature the graph can't express (a duplicate relation, a box, ...), since that explains a loss.
+    Styling, notes and comments don't count: they are removed from the code before comparing."""
+    if result.graph is None:
         return []
-    code, _ = strip_styling(code, diagram_type)
-    code = _INIT.sub("", code)
+    code, removed = strip_styling(code, diagram_type)
+    if any(v for k, v in result.dropped.items() if k not in removed and k != "markdown_label"):
+        return []
+    code = _COMMENT_LINE.sub("", _INIT.sub("", code))
     if diagram_type == "erDiagram":
         code = _ER_CARD.sub(" ", code)
     code = _ARROWS.sub(" ", _ARROW_LETTERS.sub(" ", code))
@@ -121,12 +153,12 @@ def check_row(code: str, diagram_type: str, result: ExtractResult) -> list[str]:
         ends = [x for ln in lines for x in state_endpoints(ln)]
         if any(_multiword(x) for x in ends):
             found.append("state_multiword_name")
-        if any(re.search(r"\S;\s*(\S|$)", ln) and "-->" in ln for ln in lines):
+        if any("-->" in ln and (";" in ln.split(":", 1)[0] or ln.rstrip().endswith(";")) for ln in lines):
             found.append("state_semicolon")
         if STATE_PIPE.search(code):
             found.append("state_pipe_label")
     if diagram_type == "classDiagram":
-        if CAPITAL_CLASS.search(code):
+        if any(CAPITAL_CLASS.match(ln) for _, ln in top_level_lines(code)):
             found.append("class_capital_Class")
         if any((m := CLASS_REL.match(ln)) and (" " in m.group(2).strip() or " " in m.group(4).strip()) for ln in lines):
             found.append("class_multiword_name")
@@ -135,10 +167,7 @@ def check_row(code: str, diagram_type: str, result: ExtractResult) -> list[str]:
         if any(ln.strip() == "end" for ln in lines):
             found.append("class_stray_end")
     if diagram_type == "flowchart":
-        labels = defaultdict(set)
-        for i, lab in _FLOW_DEF.findall(code):
-            labels[i].add(lab.strip())
-        if any(len(v) > 1 for v in labels.values()):
+        if any(len(v) > 1 for v in flow_definitions(code).values()):
             found.append("flow_id_relabelled")
     g = result.graph
     if g is not None:

@@ -1,7 +1,7 @@
 """Checks for code that Mermaid reads differently from what the author meant (plan 004b),
 and the v8 rules that fix it."""
 
-import sys
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -11,12 +11,14 @@ from deep_mermaid.graph.extract import ExtractResult
 from deep_mermaid.graph.schema import Entity, Graph, Relation
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts" / "fix_data_v8"))
-sys.path.insert(0, str(ROOT / "scripts" / "add_graphs"))
-from fix import (  # noqa: E402
-    fix_class_capital, fix_class_generic, fix_class_multiword, fix_class_stray_end, fix_state_multiword,
-    fix_state_pipe, fix_state_semicolon,
-)
+# Loaded by path under its own name: a plain `import fix` / `import build` would shadow
+# scripts/expand_dataset/build.py for test_expand_dataset.py.
+_spec = importlib.util.spec_from_file_location("fix_data_v8", ROOT / "scripts" / "fix_data_v8" / "fix.py")
+_fix = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_fix)
+fix_class_capital, fix_class_generic, fix_class_multiword = _fix.fix_class_capital, _fix.fix_class_generic, _fix.fix_class_multiword
+fix_class_stray_end, fix_state_multiword = _fix.fix_class_stray_end, _fix.fix_state_multiword
+fix_state_pipe, fix_state_semicolon = _fix.fix_state_pipe, _fix.fix_state_semicolon
 
 from tests.test_graph_extract import needs_node  # noqa: E402
 
@@ -48,6 +50,12 @@ def test_each_check_fires(code, dtype, issue):
     ("classDiagram\n  class A {\n    <<interface>>\n    +items: List~Item~\n  }", "classDiagram"),
     ("graph TD\n  CEO-->Manager1[Manager 1];\n  Manager1-->Employee1[Employee 1];", "flowchart"),  # `-->` is not a `>` shape
     ("graph TD\n  A[Start] --> B[End]\n  A --> C[Other]", "flowchart"),  # ID reused without a new label
+    ('graph TD\n  A["Call f(x)"] --> B["Call f(y)"]', "flowchart"),  # `f(x)` inside a quoted label
+    ("graph TD\n  A -->|Yes (ok)| B\n  B -->|No (retry)| A", "flowchart"),  # edge labels
+    ('graph TD\n  A([Start]) --> B\n  A(["Start"]) --> C', "flowchart"),  # compound shape, same label
+    ("stateDiagram-v2\n  A --> B : wait; retry", "stateDiagram"),  # `;` inside a label
+    ("classDiagram\n  class School {\n    Class homeroom\n  }", "classDiagram"),  # a member, not `Class X`
+    ("classDiagram\n  A --> B : uses<br>cache", "classDiagram"),  # an HTML line break, not a generic
 ])
 def test_valid_syntax_is_not_flagged(code, dtype):
     assert no_graph_issues(code, dtype) == []
@@ -89,10 +97,19 @@ def test_fix_state_semicolon_and_one_line_diagram():
 
 def test_fix_state_pipe():
     assert fix_state_pipe("  Open -->|Resolved| Resolved\n  A -->|| B") == "  Open --> Resolved : Resolved\n  A --> B"
+    with pytest.raises(ValueError):  # two labels for one edge: no safe fix, the row is dropped
+        fix_state_pipe("  A -->|Approve| B : done")
+
+
+def test_fix_state_semicolon_keeps_labels():
+    assert fix_state_semicolon("stateDiagram-v2\n  A --> B : wait; retry\n  B --> C: Timer Expires;") == \
+        "stateDiagram-v2\n  A --> B : wait; retry\n  B --> C : Timer Expires"
 
 
 def test_fix_class_rules():
     assert fix_class_capital("classDiagram\n  Class Member\n  class Book") == "classDiagram\n  class Member\n  class Book"
+    body = "classDiagram\n  class School {\n    Class homeroom\n  }"
+    assert fix_class_capital(body) == body
     assert fix_class_multiword("  Customer <|-- Inventory System\n  Inventory System : Update Stock") == \
         "  Customer <|-- InventorySystem\n  InventorySystem : Update Stock"
     assert fix_class_generic("  +m: Map<String, List<Bid>>\n  <<interface>>") == "  +m: Map~String, List~Bid~~\n  <<interface>>"
