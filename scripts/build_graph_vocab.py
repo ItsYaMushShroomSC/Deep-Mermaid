@@ -3,8 +3,11 @@
 Runs the graph extractor on every train diagram of the supported types and
 records each entity kind, relation kind and categorical attr value with its
 count. Values seen fewer than --min-count times are folded into `other`.
+When the dataset spec names a graph column (v7+), the stored gold graphs are
+used instead of re-running the extractor.
 
     python scripts/build_graph_vocab.py [--config configs/baseline.yaml] [--min-count 5] [--out PATH]
+    python scripts/build_graph_vocab.py data.datasets.0.graph_field=graph   # from the v7+ graph column
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from deep_mermaid.config import load_config  # noqa: E402
 from deep_mermaid.data import load_examples  # noqa: E402
 from deep_mermaid.graph.extract import SUPPORTED_TYPES, extract_graphs  # noqa: E402
+from deep_mermaid.graph.schema import Graph  # noqa: E402
 from deep_mermaid.graph.vocab import DEFAULT_VOCAB, build_vocab  # noqa: E402
 
 
@@ -33,10 +37,14 @@ def main() -> None:
 
     cfg = load_config(args.config, args.overrides)
     splits, _ = load_examples(cfg.data)
-    codes = [ex["code"] for ex in splits["train"] if ex["diagram_type"] in SUPPORTED_TYPES]
-    results = extract_graphs(codes)
-    graphs = [r.graph for r in results if r.graph is not None]
-    print(f"extracted {len(graphs)} / {len(codes)} train diagrams")
+    train = [ex for ex in splits["train"] if ex["diagram_type"] in SUPPORTED_TYPES]
+    if any(d.graph_field for d in cfg.data.datasets):
+        graphs = [Graph.from_json(ex["graph"]) for ex in train if ex.get("graph")]
+        print(f"read {len(graphs)} / {len(train)} stored train graphs")
+    else:
+        results = extract_graphs([ex["code"] for ex in train])
+        graphs = [r.graph for r in results if r.graph is not None]
+        print(f"extracted {len(graphs)} / {len(train)} train diagrams")
 
     vocab = {
         "datasets": [{"name": d.name, "revision": d.revision} for d in cfg.data.datasets],

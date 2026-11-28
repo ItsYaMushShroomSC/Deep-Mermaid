@@ -1,6 +1,7 @@
 torch>=2.3
 transformers>=4.51      # Qwen3 support
 accelerate>=0.33
+scipy>=1.11             # Hungarian matching (structured Part 1)
 datasets>=2.20
 sacrebleu>=2.4
 anthropic==2.3.0      # LLM judge (PR 4); pinned

@@ -1,0 +1,209 @@
+"""Hungarian matching and losses for Part 1 (docs/plans/structured/005-part1-predictor.md, "Training").
+
+Per decoder layer: match slots to gold entities, then existence, kind, attr,
+label-cosine, relation and graph-attr losses. The label decoder (labels,
+relation labels, free text) runs on the last layer only. Total loss = last
+layer + ``aux_weight`` x each earlier layer + text + type.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from scipy.optimize import linear_sum_assignment
+
+from deep_mermaid.config import Part1Config
+from deep_mermaid.contracts import IGNORE_INDEX
+
+
+@dataclass
+class Match:
+    """Slot <-> gold entity assignment for one layer, flattened over the batch."""
+
+    batch: torch.Tensor  # (E,) example of each gold entity
+    slot: torch.Tensor  # (E,) slot matched to each gold entity, in global gold-entity order
+
+
+def match_cost(exist: torch.Tensor, kind_probs: torch.Tensor, cos: torch.Tensor | None,
+               has_label: torch.Tensor, cfg: Part1Config) -> torch.Tensor:
+    """(N, n) cost for one example. exist (N,) logits; kind_probs (N, n) = p(gold kind_j | slot i);
+    cos (N, n) or None; has_label (n,) bool."""
+    c = -cfg.cost_exist * torch.sigmoid(exist)[:, None] - cfg.cost_kind * kind_probs
+    if cos is not None:
+        c = c + cfg.cost_label * (1 - cos) * has_label[None].float()
+    return c
+
+
+@torch.no_grad()
+def hungarian(so, batch, cfg: Part1Config) -> Match:
+    counts = batch.ent_counts
+    probs = so.kind.softmax(-1)  # (B, N, K)
+    blocks, start = [], 0
+    N = so.exist.shape[1]
+    for b, n in enumerate(counts):
+        if n > N:
+            raise ValueError(f"example {b} has {n} entities but the model has only {N} slots")
+        if n == 0:
+            continue
+        gold = slice(start, start + n)
+        kp = probs[b][:, batch.ent_kind[gold]]  # (N, n)
+        cos = None
+        if batch.ent_label_emb is not None:
+            cos = so.label_emb[b] @ batch.ent_label_emb[gold].to(so.label_emb).T
+        blocks.append(match_cost(so.exist[b], kp, cos, batch.ent_has_label[gold], cfg).flatten())
+        start += n
+    flat = torch.cat(blocks).float().cpu().numpy() if blocks else np.zeros(0)
+    slots, ex, pos = [], [], 0
+    for b, n in enumerate(counts):
+        if n == 0:
+            continue
+        cost = flat[pos: pos + N * n].reshape(N, n)
+        pos += N * n
+        rows, cols = linear_sum_assignment(cost)
+        slot_of = np.empty(n, dtype=np.int64)
+        slot_of[cols] = rows
+        slots.append(slot_of)
+        ex.append(np.full(n, b, dtype=np.int64))
+    dev = so.exist.device
+    if not slots:
+        return Match(torch.zeros(0, dtype=torch.long, device=dev), torch.zeros(0, dtype=torch.long, device=dev))
+    return Match(torch.from_numpy(np.concatenate(ex)).to(dev), torch.from_numpy(np.concatenate(slots)).to(dev))
+
+
+def _ce(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor | None:
+    """Mean CE over targets that aren't IGNORE_INDEX; None when there are none."""
+    keep = target != IGNORE_INDEX
+    if not bool(keep.any()):
+        return None
+    return F.cross_entropy(logits[keep], target[keep])
+
+
+class Part1Criterion:
+    def __init__(self, cfg: Part1Config):
+        self.cfg = cfg
+
+    def __call__(self, model, out, batch) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        cfg = self.cfg
+        total = out.type_logits.new_zeros(())
+        last = len(out.layers) - 1
+        for l, so in enumerate(out.layers):
+            m = hungarian(so, batch, cfg)
+            parts, pair_vecs = self.slot_losses(model, so, batch, m)
+            total = total + (1.0 if l == last else cfg.aux_weight) * sum(parts.values())
+        text = self.text_loss(model, out, batch, m, pair_vecs)
+        typ = F.cross_entropy(out.type_logits, batch.type_ids)
+        total = total + cfg.w_text * text + cfg.w_type * typ
+        # detached tensors, not floats: no CPU-GPU sync per step (the loop calls .item() at log time)
+        logged = {k: v.detach() for k, v in parts.items()}
+        logged.update(text=text.detach(), type=typ.detach())
+        return total, logged
+
+    # ---------------------------------------------------------------- per layer
+
+    def slot_losses(self, model, so, batch, m: Match) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+        """Weighted slot losses for one layer, and the pair vectors of the gold relations."""
+        cfg = self.cfg
+        B, N = so.exist.shape
+        zero = so.exist.new_zeros(())
+        parts: dict[str, torch.Tensor] = {}
+
+        # existence: matched slots are 1, the rest "no object"
+        target = torch.zeros_like(so.exist)
+        target[m.batch, m.slot] = 1.0
+        w = torch.where(target > 0, 1.0, cfg.no_object_weight)
+        parts["exist"] = cfg.w_exist * (F.binary_cross_entropy_with_logits(so.exist, target, weight=w,
+                                                                           reduction="sum") / w.sum())
+
+        if len(m.slot):
+            parts["kind"] = cfg.w_kind * F.cross_entropy(so.kind[m.batch, m.slot], batch.ent_kind)
+            attr = [x for n, lg in so.ent_attrs.items()
+                    if (x := _ce(lg[m.batch, m.slot], batch.ent_attrs[n])) is not None]
+            parts["attr"] = cfg.w_attr * sum(attr, zero)
+            if batch.ent_label_emb is not None and bool(batch.ent_has_label.any()):
+                sel = batch.ent_has_label
+                pred = so.label_emb[m.batch[sel], m.slot[sel]]
+                parts["label_cos"] = cfg.w_label_cos * (1 - (pred * batch.ent_label_emb[sel].to(pred)).sum(-1)).mean()
+
+        rel, rel_attr, pair_vecs = self.relation_losses(model, so, batch, m)
+        parts["rel"] = cfg.w_rel * rel
+        parts["rel_attr"] = cfg.w_rel_attr * rel_attr
+        g = [x for n, lg in so.graph_attrs.items() if (x := _ce(lg, batch.graph_attrs[n])) is not None]
+        parts["graph_attr"] = cfg.w_graph_attr * sum(g, zero)
+        return parts, pair_vecs
+
+    def relation_losses(self, model, so, batch, m: Match):
+        """CE over every ordered pair of matched slots (diagonal included), none down-weighted.
+
+        Pairs with an unmatched slot get no loss: at test those slots are dropped first.
+        """
+        dev = so.exist.device
+        pb, pi, pj, tgt, rel_pos = [], [], [], [], []
+        start, n_pairs = 0, 0
+        rel_start = 0
+        counts = batch.ent_counts
+        none = 0
+        for b, n in enumerate(counts):
+            if n == 0:
+                continue
+            slot_of = m.slot[start: start + n]
+            a = torch.arange(n, device=dev)
+            src, dst = a.repeat_interleave(n), a.repeat(n)  # pair k = src*n + dst
+            pb.append(torch.full((n * n,), b, device=dev))
+            pi.append(slot_of[src])
+            pj.append(slot_of[dst])
+            t = torch.full((n * n,), none, dtype=torch.long, device=dev)
+            r = (batch.rel_batch == b).nonzero().squeeze(-1)
+            k = batch.rel_src[r] * n + batch.rel_tgt[r]
+            t[k] = batch.rel_kind[r]
+            tgt.append(t)
+            rel_pos.append((r, n_pairs + k))
+            start += n
+            n_pairs += n * n
+        zero = so.exist.new_zeros(())
+        D = so.q.shape[-1]
+        if not pb:
+            return zero, zero, so.q.new_zeros((0, D))
+        pb, pi, pj, tgt = torch.cat(pb), torch.cat(pi), torch.cat(pj), torch.cat(tgt)
+        pv = model.pair_vectors(so.q[pb, pi], so.q[pb, pj])
+        logits = model.rel_kind_logits(pv, batch.type_ids[pb])
+        w = torch.where(tgt == none, self.cfg.none_weight, 1.0)
+        rel = (F.cross_entropy(logits, tgt, reduction="none") * w).sum() / w.sum()
+
+        # gold relations, in global relation order
+        R = batch.rel_kind.shape[0]
+        order = torch.zeros(R, dtype=torch.long, device=dev)
+        for r, pos in rel_pos:
+            order[r] = pos
+        rel_pv = pv[order]
+        rel_attr = zero
+        if R:
+            for n, lg in model.rel_attr_logits(rel_pv, batch.type_ids[batch.rel_batch]).items():
+                x = _ce(lg, batch.rel_attrs[n])
+                if x is not None:
+                    rel_attr = rel_attr + x
+        return rel, rel_attr, rel_pv
+
+    # ------------------------------------------------------------ last layer only
+
+    def text_loss(self, model, out, batch, m: Match, rel_pv: torch.Tensor) -> torch.Tensor:
+        """Token CE of every label and free-text field, averaged over all their tokens."""
+        so, dec = out.final, model.label_decoder
+        total, n_tok = so.exist.new_zeros(()), 0
+        groups = []
+        et = batch.ent_text
+        if len(et):
+            groups.append((so.q[m.batch[et.owner], m.slot[et.owner]], m.batch[et.owner], et))
+        rt = batch.rel_text
+        if len(rt):
+            groups.append((rel_pv[rt.owner], batch.rel_batch[rt.owner], rt))
+        gt = batch.graph_text
+        if len(gt):
+            groups.append((so.graph_vec[gt.owner], gt.owner, gt))
+        for prefix, ex, tb in groups:
+            s, k = dec.token_loss_sum(prefix, tb.field, tb.tokens_in, tb.labels,
+                                      out.memory[ex], out.memory_mask[ex])
+            total, n_tok = total + s, n_tok + k
+        return total / max(n_tok, 1)
