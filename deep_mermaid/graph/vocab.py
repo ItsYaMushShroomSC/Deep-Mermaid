@@ -54,15 +54,18 @@ def build_vocab(graphs: list[Graph], min_count: int = 5) -> dict:
             "entity_attrs": {k: Counter() for k in cat["entity"]},
             "relation_attrs": {k: Counter() for k in cat["relation"]},
             "graph_attrs": {k: Counter() for k in cat["graph"]},
+            "entity_kind_attrs": {}, "relation_kind_attrs": {},
         })
         t["graphs"] += 1
         for e in g.entities:
             t["entity_kinds"][e.kind] += 1
+            t["entity_kind_attrs"].setdefault(e.kind, set()).update(e.attrs)
             for k in cat["entity"]:
                 if k in e.attrs:
                     t["entity_attrs"][k][e.attrs[k]] += 1
         for r in g.relations:
             t["relation_kinds"][r.kind] += 1
+            t["relation_kind_attrs"].setdefault(r.kind, set()).update(r.attrs)
             for k in cat["relation"]:
                 if k in r.attrs:
                     t["relation_attrs"][k][r.attrs[k]] += 1
@@ -77,6 +80,9 @@ def build_vocab(graphs: list[Graph], min_count: int = 5) -> dict:
             "entity_attrs": {k: _fold(c, min_count) for k, c in t["entity_attrs"].items()},
             "relation_attrs": {k: _fold(c, min_count) for k, c in t["relation_attrs"].items()},
             "graph_attrs": {k: _fold(c, min_count) for k, c in t["graph_attrs"].items()},
+            # Which attrs each kind carries (categorical and free text), so a decoded entity gets the right ones.
+            "entity_kind_attrs": {k: sorted(v) for k, v in sorted(t["entity_kind_attrs"].items())},
+            "relation_kind_attrs": {k: sorted(v) for k, v in sorted(t["relation_kind_attrs"].items())},
         }
         for name, t in sorted(by_type.items())
     }

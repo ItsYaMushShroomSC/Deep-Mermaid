@@ -142,6 +142,39 @@ class EvalConfig:
 
 
 @dataclass
+class Part1Config:
+    """Structural predictor (docs/plans/structured/005-part1-predictor.md). Unused by the baseline."""
+
+    n_queries: int = 60  # entity slots; one more query is the graph slot
+    d_model: int = 512
+    n_layers: int = 6
+    n_heads: int = 8
+    d_ff: int = 2048
+    dropout: float = 0.1
+    label_layers: int = 2  # label decoder depth
+    label_max_positions: int = 66  # prefix + 64 free-text tokens + EOS
+    vocab_path: str = "deep_mermaid/graph/vocab.yaml"
+    # matching cost: -cost_exist*p_exist - cost_kind*p(kind) + cost_label*(1 - cos)
+    cost_exist: float = 1.0
+    cost_kind: float = 1.0
+    cost_label: float = 2.0
+    # loss weights
+    w_exist: float = 1.0
+    no_object_weight: float = 0.1
+    w_kind: float = 1.0
+    w_attr: float = 1.0
+    w_label_cos: float = 1.0
+    w_text: float = 1.0
+    w_rel: float = 1.0
+    none_weight: float = 0.2
+    w_rel_attr: float = 1.0
+    w_graph_attr: float = 1.0
+    w_type: float = 1.0
+    aux_weight: float = 1.0  # weight of each earlier decoder layer's slot losses (DETR: 1)
+    label_cache_dir: str = "outputs/encoder_cache"
+
+
+@dataclass
 class Config:
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
@@ -149,6 +182,7 @@ class Config:
     generation: GenerationConfig = field(default_factory=GenerationConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     wandb: WandbConfig = field(default_factory=WandbConfig)
+    part1: Part1Config = field(default_factory=Part1Config)
     seed: int = 42
     output_dir: str = "outputs/baseline"
 
