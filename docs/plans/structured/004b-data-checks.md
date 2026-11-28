@@ -57,9 +57,10 @@ Found by spot checks and by scanning all rows.
 2. **Test rows are fixed too**, as v5 did (1 row, `Class X`). The fix makes its gold graph correct, and the baseline is retrained on new data anyway.
 
 ## Outcome (v8, 2026-11-28)
-v8 has 18,044 rows (14,550 / 1,744 / 1,750). **596 rows were fixed** (515 train, 65 val, 16 test) and **6 dropped** (all train). `check.py --strict` reports 0 issues. Changes from the plan:
+v8 has 18,042 rows (14,548 / 1,744 / 1,750). **594 rows were fixed** (513 train, 65 val, 16 test) and **8 dropped** (all train). `check.py --strict` reports 0 issues. Changes from the plan:
 - **New rule: `List<Item>` → `List~Item~` (406 class rows, 15 in test).** Mermaid drops `<Item>` as an HTML tag. A spot check found it once; the full scan showed it is the largest issue. The fix is Mermaid's own generic syntax, so it was in scope.
-- **`|label|` in state diagrams is fixed, not dropped** (11 rows, not ~3): `A -->|L| B` → `A --> B : L` is an exact rewrite.
+- **`|label|` in state diagrams is fixed, not dropped** (9 rows, not ~3): `A -->|L| B` → `A --> B : L` is an exact rewrite. An edge that also has a `: label` is dropped (2 rows), since it's unclear which label was meant.
 - **Two more small rules:** a lone `end` line in a class diagram (2 rows), and one-line diagrams with `;` (part of `state_semicolon`).
 - **`add_graphs/build.py` has no `--base` option.** `fix_data_v8/fix.py` imports its `build_columns` and rebuilds the graph columns of the changed rows only.
-- **Dropped rows:** 6, not ~5. They are listed in `scripts/fix_data_v8/README.md`.
+- **Dropped rows:** 8, not ~5. They are listed in `scripts/fix_data_v8/README.md`.
+- **v8 was republished once** (tag moved from `bc021a9` to `a5a542c`, before anything used it): PR #36's review found that the first build merged two labels on 2 edges.
