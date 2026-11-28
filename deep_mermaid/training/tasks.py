@@ -3,7 +3,8 @@
 The loop in loop.py is model-agnostic: data preparation, the loss call,
 validation, the periodic generation check, extra checkpoint files and the
 --overfit verdict come from a task. ``BaselineTask`` is exactly the baseline's
-behaviour before PR 5b; ``Part1Task`` is the structural predictor.
+behaviour before PR 5b; ``Part1Task`` is the structural predictor; ``RendererTask``
+is Part 2, the renderer (plan 006).
 """
 
 from __future__ import annotations
@@ -147,9 +148,60 @@ class Part1Task:
                                f"relation F1 {m.get('relation_f1', 0):.1%}")
 
 
+class RendererTask(BaselineTask):
+    """Part 2: serialized gold graph -> renamed code. Same loss, val loss and overfit bar as the baseline."""
+
+    name = "part2"
+
+    def __init__(self, cfg: Config, tokenizer, hv=None):
+        super().__init__(cfg, tokenizer)
+        self.hv = hv
+        self.rule = None  # rule-based reference on the check rows, computed once
+
+    def prepare(self, model, datasets: dict, accelerator) -> tuple:
+        from deep_mermaid.data.graph_inputs import RenderCollator, RenderDataset
+
+        self.hv = model.hv
+        p2 = self.cfg.part2
+        train_r, val_r = (RenderDataset(datasets[s], model.gt, self.tokenizer, p2.max_graph_len,
+                                        self.cfg.data.max_tgt_len) for s in ("train", "val"))
+        self.gen_dataset = val_r
+        return train_r, val_r, RenderCollator(train_r.specials)
+
+    def gen_check(self, model, idx: list[int], overfit: bool, device) -> tuple[dict, list[dict]]:
+        from deep_mermaid.training.part2_eval import render_check, rule_reference
+
+        ds = self.gen_dataset
+        pos = [ds.base_pos[i] for i in idx if i in ds.base_pos]  # idx is over the unwrapped val set
+        if not pos:
+            log.warning("renderer check: none of the %d check rows survived the renderer's length caps", len(idx))
+            return {"overall": {"n": 0}, "per_type": {}}, []
+        vdir = self.cfg.eval.validator_dir
+        if self.rule is None:
+            from deep_mermaid.graph.schema import Graph
+
+            exs = [ds.examples[i] for i in pos]
+            self.rule = rule_reference([Graph.from_json(e["graph"]) for e in exs], [e["code_renamed"] for e in exs],
+                                       [e["diagram_type"] for e in exs], model.hv.raw, vdir)
+        g = self.cfg.generation
+        return render_check(model, ds, pos, self.tokenizer, temperature=0.0 if overfit else self.cfg.part2.temperature,
+                            top_p=g.top_p, max_new_tokens_cap=g.max_new_tokens, seed=g.seed, validator_dir=vdir,
+                            device=device, rule=self.rule)
+
+    def format(self, metrics: dict) -> str:
+        from deep_mermaid.training.part2_eval import format_render_table
+
+        return format_render_table(metrics)
+
+    def best_files(self, model) -> dict[str, str]:
+        return {VOCAB_FILE: yaml.safe_dump(model.hv.raw, sort_keys=False, allow_unicode=True)}
+
+
 def make_task(cfg: Config, tokenizer, hv=None):
     if cfg.model.arch == "part1":
         return Part1Task(cfg, tokenizer, hv)
+    if cfg.model.arch == "part2":
+        return RendererTask(cfg, tokenizer, hv)
     return BaselineTask(cfg, tokenizer)
 
 
@@ -158,7 +210,7 @@ def _tok_name(tokenizer) -> str:
 
 
 def load_head_vocab(ckpt_dir) -> Optional[object]:
-    """The HeadVocab saved in a Part 1 checkpoint (best/ or last/), or None if it has none."""
+    """The HeadVocab saved in a Part 1 or Part 2 checkpoint (best/ or last/), or None if it has none."""
     from pathlib import Path
 
     from deep_mermaid.graph.head_vocab import HeadVocab

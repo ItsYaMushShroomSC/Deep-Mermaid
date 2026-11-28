@@ -81,13 +81,14 @@ def load_best(path: str | Path, model=None, tokenizer=None, device=None):
     meta = json.loads((path / "meta.json").read_text())
     if model is None:
         from deep_mermaid.data import load_tokenizer
-        from deep_mermaid.modeling import build_model, build_part1
+        from deep_mermaid.modeling import build_model, build_part1, build_part2
 
         tokenizer = tokenizer or load_tokenizer(cfg.model)
-        if cfg.model.arch == "part1":  # heads sized by the vocab saved with the checkpoint, not the repo's
+        if cfg.model.arch in ("part1", "part2"):  # sized by the vocab saved with the checkpoint, not the repo's
             from deep_mermaid.graph.head_vocab import HeadVocab
 
-            model = build_part1(cfg, tokenizer, HeadVocab.load(path / "graph_vocab.yaml"))
+            build = build_part1 if cfg.model.arch == "part1" else build_part2
+            model = build(cfg, tokenizer, HeadVocab.load(path / "graph_vocab.yaml"))
         else:
             model = build_model(cfg, tokenizer)
     model.load_trainable_state_dict(load_file(path / WEIGHTS))
