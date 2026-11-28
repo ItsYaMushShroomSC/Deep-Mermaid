@@ -101,7 +101,8 @@ Graph:    diagram_type, attrs (e.g. direction, title), entities, relations
 - **Risk:** `db` is an undocumented Mermaid API that can change between versions. Covered by the 12.3 pin, plus a test that fails if the API changes.
 
 **Canonical order** (`canonical.py`; one definition, used everywhere):
-- Entities are ordered by **BFS from the roots** (entities with no incoming structural relation), ties broken by label, then by first appearance. Ordered types follow their `next` chain (sequence messages, gantt tasks).
+- Entities are ordered by **BFS from the roots** (entities with no incoming relation; self-loops ignored). Roots and siblings are sorted by label, then kind, attrs and outgoing relations, then by original index. When the queue runs out (cycles, unreached parts), BFS restarts from the smallest unvisited entity.
+- **Order in the diagram is carried by relations, not by entity order** (PR 3, decision 20): `next` for sequence messages and gantt tasks, `order` for sequence participants. So gantt tasks in one section get `n{i}` sorted by label, not in file order. A predicted graph gets the same order, since it has no positions.
 - This single order is used for:
   1. the renderer's input serialization (§6)
   2. the **ID renaming** of target code (§6)
