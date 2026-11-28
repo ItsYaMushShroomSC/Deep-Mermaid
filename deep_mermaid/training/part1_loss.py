@@ -18,6 +18,10 @@ from scipy.optimize import linear_sum_assignment
 from deep_mermaid.config import Part1Config
 from deep_mermaid.contracts import IGNORE_INDEX
 
+# Every loss part the criterion can report. Some are absent from a batch (no matched slots or no
+# labels), so averages are taken per part over the batches that had it.
+PART_KEYS = ("exist", "kind", "attr", "has_label", "label_cos", "rel", "rel_attr", "graph_attr", "text", "type")
+
 
 @dataclass
 class Match:

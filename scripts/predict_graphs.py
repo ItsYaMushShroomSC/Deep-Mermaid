@@ -49,7 +49,12 @@ def main() -> int:
     model, cfg, meta = load_best(best, device=device)
     if cfg.model.arch != "part1":
         raise SystemExit(f"{best} is a {cfg.model.arch} checkpoint, not Part 1")
-    if args.overrides:
+    if args.overrides:  # the model is already built from the checkpoint: only these can still change anything
+        bad = [o for o in args.overrides
+               if not (o.startswith("data.") or o.split("=", 1)[0] == "part1.exist_threshold")]
+        if bad:
+            raise SystemExit(f"overrides {bad} would be ignored: the model comes from {best}; "
+                             "only data.* and part1.exist_threshold can be overridden")
         cfg = config_from_dict(config_to_dict(cfg), args.overrides)
     tok = load_tokenizer(cfg.model)
     ds = build_datasets(cfg, tok)[args.split]
@@ -62,6 +67,9 @@ def main() -> int:
         batch = source_batch([ds[i] for i in idx], sp.pad_id).to(device)
         type_ids = None
         if args.gold_type:
+            unknown = {ds.examples[i]["diagram_type"] for i in idx} - set(hv.types)
+            if unknown:
+                raise SystemExit(f"--gold-type: {sorted(unknown)} not in the checkpoint's vocab {hv.types}")
             type_ids = torch.tensor([hv.type_id(ds.examples[i]["diagram_type"]) for i in idx], device=device)
         for i, p in zip(idx, predict(model, batch, tok, sp.eos_id, sp.pad_id, cfg.part1.exist_threshold, type_ids)):
             ex = ds.examples[i]

@@ -17,6 +17,8 @@ from deep_mermaid.config import Config
 
 log = logging.getLogger(__name__)
 
+VOCAB_FILE = "graph_vocab.yaml"
+
 
 class BaselineTask:
     name = "baseline"
@@ -60,7 +62,7 @@ class BaselineTask:
 
         return format_table(metrics)
 
-    def best_files(self) -> dict[str, str]:
+    def best_files(self, model) -> dict[str, str]:
         return {}
 
     def overfit_verdict(self, result) -> tuple[bool, str]:
@@ -91,8 +93,12 @@ class Part1Task:
         from deep_mermaid.training import label_cache
         from deep_mermaid.training.encoder_cache import CachedDataset, build_or_load
 
+        self.hv = model.hv  # targets must use the model's own head vocab (it may come from a checkpoint)
         train_ds, val_ds = datasets["train"], datasets["val"]
         if self.cfg.train.cache_encoder:
+            if model.encoder is None:
+                raise ValueError("train.cache_encoder=true needs the frozen encoder; build Part 1 with "
+                                 "load_encoder=True or set train.cache_encoder=false")
             with accelerator.main_process_first():
                 cache = build_or_load(model.encoder, {"train": train_ds, "val": val_ds}, self.cfg,
                                       _tok_name(self.tokenizer), accelerator.device)
@@ -130,9 +136,9 @@ class Part1Task:
 
         return format_graph_table(metrics)
 
-    def best_files(self) -> dict[str, str]:
-        """The vocab travels with the checkpoint, so head indices keep their meaning (architecture §3)."""
-        return {"graph_vocab.yaml": yaml.safe_dump(self.hv.raw, sort_keys=False, allow_unicode=True)}
+    def best_files(self, model) -> dict[str, str]:
+        """The model's vocab travels with best/ and last/, so head indices keep their meaning (architecture §3)."""
+        return {VOCAB_FILE: yaml.safe_dump(model.hv.raw, sort_keys=False, allow_unicode=True)}
 
     def overfit_verdict(self, result) -> tuple[bool, str]:
         m = result.gen_metrics["overall"] if result.gen_metrics else {}
@@ -151,11 +157,11 @@ def _tok_name(tokenizer) -> str:
     return getattr(tokenizer, "name_or_path", type(tokenizer).__name__)
 
 
-def load_head_vocab(best_dir) -> Optional[object]:
-    """The HeadVocab saved in a Part 1 checkpoint, or None for other checkpoints."""
+def load_head_vocab(ckpt_dir) -> Optional[object]:
+    """The HeadVocab saved in a Part 1 checkpoint (best/ or last/), or None if it has none."""
     from pathlib import Path
 
     from deep_mermaid.graph.head_vocab import HeadVocab
 
-    p = Path(best_dir) / "graph_vocab.yaml"
+    p = Path(ckpt_dir) / VOCAB_FILE
     return HeadVocab.load(p) if p.exists() else None

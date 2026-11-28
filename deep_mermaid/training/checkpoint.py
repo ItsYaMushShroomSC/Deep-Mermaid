@@ -127,8 +127,8 @@ def _set_rng_state(state: dict, loader_gen: Optional[torch.Generator]) -> None:
 
 
 def save_last(model, optimizer, scheduler, state: dict, path: str | Path,
-              loader_gen: Optional[torch.Generator] = None) -> None:
-    """state: step, best_val_loss, best_step, run_id, ... (JSON-able)."""
+              loader_gen: Optional[torch.Generator] = None, extra_files: Optional[dict[str, str]] = None) -> None:
+    """state: step, best_val_loss, best_step, run_id, ... (JSON-able). extra_files as in save_best."""
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -137,6 +137,8 @@ def save_last(model, optimizer, scheduler, state: dict, path: str | Path,
     torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(),
                 "rng": _rng_state(loader_gen)}, tmp / TRAIN_STATE)
     (tmp / "meta.json").write_text(json.dumps(state, indent=2))
+    for name, text in (extra_files or {}).items():
+        (tmp / name).write_text(text, encoding="utf-8")
     _swap_in(tmp, path)
 
 

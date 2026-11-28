@@ -73,7 +73,8 @@ def test_train_part1_saves_best_with_vocab_and_reloads(tmp_path, cache):
     ds = build_datasets(cfg, tok, row_loader=fake_rows)
     hv = HeadVocab.load(cfg.part1.vocab_path)
     model = tiny_part1(cfg, hv)
-    task = Part1Task(cfg, tok, hv)
+    # no task passed with the cache on: train() must pick Part1Task from model.arch
+    task = None if cache else Part1Task(cfg, tok, hv)
     res = train(cfg, model, tok, {"train": ds["train"], "val": ds["val"]}, run_dir=tmp_path / "run",
                 cpu=True, task=task)
     assert res.last_step == 6 and res.best_step is not None and len(res.val_history) == 3
@@ -81,6 +82,7 @@ def test_train_part1_saves_best_with_vocab_and_reloads(tmp_path, cache):
     best = res.best_dir
     assert json.loads((best / "meta.json").read_text())["step"] == res.best_step
     assert HeadVocab.load(best / "graph_vocab.yaml").types == hv.types
+    assert HeadVocab.load(tmp_path / "run" / "last" / "graph_vocab.yaml").raw == hv.raw  # for --resume
     assert list((tmp_path / "cache").glob("labels-*.pt"))  # label embeddings cached
     fresh = tiny_part1(cfg, hv)
     load_best(best, model=fresh)
@@ -103,3 +105,36 @@ def test_part1_overfit_through_train(tmp_path):
                 overfit=True, cpu=True, task=task)
     ok, msg = task.overfit_verdict(res)
     assert ok, msg
+
+
+def test_val_loss_averages_each_part_over_the_batches_that_had_it():
+    from types import SimpleNamespace
+
+    from deep_mermaid.training.part1_eval import part1_val_loss
+
+    class Stub(torch.nn.Module):
+        def forward(self, batch, type_ids=None, criterion=None):
+            parts = {"exist": torch.tensor(1.0)}
+            if batch.has_labels:
+                parts["label_cos"] = torch.tensor(0.4)
+            return SimpleNamespace(loss=torch.tensor(2.0), parts=parts)
+
+    class B(SimpleNamespace):
+        def __len__(self):
+            return self.n
+
+    loader = [B(type_ids=None, has_labels=True, n=2), B(type_ids=None, has_labels=False, n=6)]
+    v = part1_val_loss(Stub(), loader, crit=None)
+    assert v["loss"] == 2.0 and v["exist"] == 1.0
+    assert v["label_cos"] == pytest.approx(0.4)  # not 0.4 * 2/8
+    assert "kind" not in v  # never reported
+
+
+def test_part1_cache_needs_an_encoder(tmp_path):
+    cfg = make_cfg(tmp_path, "train.cache_encoder=true")
+    tok = FakeTokenizer()
+    ds = build_datasets(cfg, tok, row_loader=fake_rows)
+    hv = HeadVocab.load(cfg.part1.vocab_path)
+    model = StructuralPredictor(cfg.part1, hv, 64, 32, encoder=None)
+    with pytest.raises(ValueError, match="needs the frozen encoder"):
+        Part1Task(cfg, tok, hv).prepare(model, ds, accelerator=None)

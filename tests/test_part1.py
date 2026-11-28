@@ -363,3 +363,17 @@ def test_graph_metrics(hv):
     assert f["graph_exact"] == 0.0 and f["entity_f1"] == pytest.approx(2 / 3) and f["relation_f1"] == 0.5
     assert m["per_type"]["stateDiagram"]["relation_f1"] == 1.0
     assert "overall" in format_graph_table(m)
+
+
+def test_chunked_decoding_matches_one_chunk(trained):
+    from deep_mermaid.modeling import part1_decode
+
+    model, b, tok, _ = trained
+    one = part1_decode.predict(model, b, tok, SPECIALS.eos_id, SPECIALS.pad_id)
+    orig = part1_decode.TEXT_CHUNK
+    try:
+        part1_decode.greedy_text.__defaults__ = (3,)  # 3 texts per chunk
+        small = part1_decode.predict(model, b, tok, SPECIALS.eos_id, SPECIALS.pad_id)
+    finally:
+        part1_decode.greedy_text.__defaults__ = (orig,)
+    assert [p.graph.to_json() for p in one] == [p.graph.to_json() for p in small]

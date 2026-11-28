@@ -58,12 +58,27 @@ class _Text:
     put: tuple  # ("entity", i, attr) | ("relation", k) | ("graph", attr)
 
 
+TEXT_CHUNK = 256  # texts decoded together; bounds the per-step memory copy and decoder activations
+
+
 @torch.no_grad()
 def greedy_text(model, texts: list[_Text], memory: torch.Tensor, memory_mask: torch.Tensor,
-                eos_id: int, pad_id: int) -> list[list[int]]:
-    """Greedy decoding for every text at once (no KV cache: labels are at most 65 tokens)."""
-    if not texts:
-        return []
+                eos_id: int, pad_id: int, chunk: int = TEXT_CHUNK) -> list[list[int]]:
+    """Greedy decoding, ``chunk`` texts at a time (no KV cache: labels are at most 65 tokens).
+
+    Texts are sorted by their length cap first, so short labels don't run 64 steps
+    because a free-text field shares their chunk."""
+    order = sorted(range(len(texts)), key=lambda i: texts[i].max_len)
+    out: list[list[int]] = [[] for _ in texts]
+    for start in range(0, len(order), chunk):
+        idx = order[start:start + chunk]
+        for i, ids in zip(idx, _greedy_chunk(model, [texts[i] for i in idx], memory, memory_mask, eos_id, pad_id)):
+            out[i] = ids
+    return out
+
+
+def _greedy_chunk(model, texts: list[_Text], memory: torch.Tensor, memory_mask: torch.Tensor,
+                  eos_id: int, pad_id: int) -> list[list[int]]:
     dec = model.label_decoder
     dev = memory.device
     ex = torch.tensor([t.ex for t in texts], device=dev)

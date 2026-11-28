@@ -102,15 +102,20 @@ def main() -> None:
     from deep_mermaid.data import build_datasets, load_tokenizer
     from deep_mermaid.modeling import build_model, build_part1
     from deep_mermaid.training import train
-    from deep_mermaid.training.tasks import make_task
+    from deep_mermaid.training.tasks import load_head_vocab, make_task
 
     tokenizer = load_tokenizer(cfg.model)
     datasets = build_datasets(cfg, tokenizer)
     if overfit:
         sub = overfit_subset(datasets["train"], overfit, cfg.seed)
         datasets = {"train": sub, "val": sub}
-    model = build_part1(cfg, tokenizer) if cfg.model.arch == "part1" else build_model(cfg, tokenizer)
-    task = make_task(cfg, tokenizer)
+    hv = None
+    if cfg.model.arch == "part1" and args.resume:  # the vocab the run was trained with, not the repo's
+        hv = load_head_vocab(run_dir / "last")
+        if hv is None:
+            raise SystemExit(f"--resume: {run_dir / 'last'} has no graph_vocab.yaml")
+    model = build_part1(cfg, tokenizer, hv) if cfg.model.arch == "part1" else build_model(cfg, tokenizer)
+    task = make_task(cfg, tokenizer, hv)
     n_train = model.num_parameters(trainable_only=True)
     logging.info("run dir %s | trainable params %.1fM | train %d / val %d", run_dir, n_train / 1e6,
                  len(datasets["train"]), len(datasets["val"]))

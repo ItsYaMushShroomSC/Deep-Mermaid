@@ -13,6 +13,7 @@ import torch
 
 from deep_mermaid.graph.schema import Graph, graphs_equal, normalize_label
 from deep_mermaid.graph.vocab import apply_vocab
+from deep_mermaid.training.part1_loss import PART_KEYS
 
 log = logging.getLogger(__name__)
 
@@ -23,27 +24,30 @@ N_SAMPLE_ROWS = 10
 
 @torch.no_grad()
 def part1_val_loss(model, loader, crit, accelerator=None) -> dict:
-    """Example-weighted mean loss (and loss parts) over the whole loader, conditioned on the gold type."""
+    """Example-weighted mean loss (and loss parts) over the whole loader, conditioned on the gold type.
+
+    Each part is averaged over the examples of the batches that reported it. Every process reduces
+    the same fixed key list, so multi-GPU runs can't disagree on the tensor size.
+    """
+    keys = ("loss", *PART_KEYS)
+    sums = dict.fromkeys(keys, 0.0)
+    counts = dict.fromkeys(keys, 0)
     was = model.training
     model.eval()
-    sums: dict[str, float] = defaultdict(float)
-    n = 0
     try:
         for batch in loader:
             out = model(batch, type_ids=batch.type_ids, criterion=crit)
             k = len(batch)
-            sums["loss"] += out.loss.item() * k
-            for name, v in out.parts.items():
+            for name, v in {"loss": out.loss, **out.parts}.items():
                 sums[name] += v.item() * k
-            n += k
+                counts[name] += k
     finally:
         model.train(was)
-    keys = sorted(sums)
     if accelerator is not None and accelerator.num_processes > 1:
-        t = accelerator.reduce(torch.tensor([sums[k] for k in keys] + [float(n)], device=accelerator.device),
-                               reduction="sum").tolist()
-        sums, n = dict(zip(keys, t[:-1])), int(t[-1])
-    return {k: sums[k] / max(n, 1) for k in keys}
+        vec = torch.tensor([sums[k] for k in keys] + [float(counts[k]) for k in keys], device=accelerator.device)
+        t = accelerator.reduce(vec, reduction="sum").tolist()
+        sums, counts = dict(zip(keys, t[: len(keys)])), dict(zip(keys, (int(x) for x in t[len(keys):])))
+    return {k: sums[k] / counts[k] for k in keys if counts[k]}
 
 
 def _ent_key(g: Graph, i: int) -> tuple:
