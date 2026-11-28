@@ -55,3 +55,11 @@ Found by spot checks and by scanning all rows.
 ## Decisions (2026-11-28)
 1. **Duplicate edges between the same pair are kept** (~150 rows), as an accepted, counted limit. Allowing several relations per pair would change Part 1's pair head, and the loss is one label per extra edge.
 2. **Test rows are fixed too**, as v5 did (1 row, `Class X`). The fix makes its gold graph correct, and the baseline is retrained on new data anyway.
+
+## Outcome (v8, 2026-11-28)
+v8 has 18,044 rows (14,550 / 1,744 / 1,750). **596 rows were fixed** (515 train, 65 val, 16 test) and **6 dropped** (all train). `check.py --strict` reports 0 issues. Changes from the plan:
+- **New rule: `List<Item>` → `List~Item~` (406 class rows, 15 in test).** Mermaid drops `<Item>` as an HTML tag. A spot check found it once; the full scan showed it is the largest issue. The fix is Mermaid's own generic syntax, so it was in scope.
+- **`|label|` in state diagrams is fixed, not dropped** (11 rows, not ~3): `A -->|L| B` → `A --> B : L` is an exact rewrite.
+- **Two more small rules:** a lone `end` line in a class diagram (2 rows), and one-line diagrams with `;` (part of `state_semicolon`).
+- **`add_graphs/build.py` has no `--base` option.** `fix_data_v8/fix.py` imports its `build_columns` and rebuilds the graph columns of the changed rows only.
+- **Dropped rows:** 6, not ~5. They are listed in `scripts/fix_data_v8/README.md`.
