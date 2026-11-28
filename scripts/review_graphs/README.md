@@ -1,0 +1,29 @@
+# Description review on a sample (structured PR 4c)
+
+[Plan 004, Part B](../../docs/plans/structured/004-dataset-graphs.md): measure how often a row's diagram doesn't match its description, per type, and drop the confirmed bad rows from train/val. Test is never changed.
+
+**What Claude sees:** the description and **`render(graph)`**, the diagram re-drawn from what Mermaid parsed. On the raw code Claude would read `Select Product` the way the author meant it, while Mermaid makes a state `Select` (fixed in v8, but the same applies to anything no rule catches). Claude flags issues and gives a verdict, `yes`, `minor` or `major` (rubric in [`deep_mermaid/eval/review_prompt.py`](../../deep_mermaid/eval/review_prompt.py)). It never rewrites code.
+
+| Step | Command | Output (in `outputs/review_graphs/`) |
+|---|---|---|
+| 1. Sample 150 rows per type (1,050), stratified by split (≥ 10 val and 10 test per type), seed 0, from v8 | `review.py sample` | `sample.jsonl` |
+| 2. Claude review: Sonnet 5.5, effort medium, Batch API. `--dry-run 10` reviews 10 rows synchronously first and prints the real cost. | `review.py run` | `reviews.jsonl` |
+| 3. Build the sheet a person checks: every `major` flag and 25 `minor` flags | `review.py sheet` | `check_sheet.csv` |
+| 4. **A person fills the `real` column** with `yes` (the diagram really doesn't match) or `no` | (Excel or similar) | `check_sheet.csv` |
+| 5. Report per type: confirmed `major` rate with a 95% Wilson interval, and Claude's precision per severity | `review.py report` | `docs/results/description_review.md` |
+| 6. Drop confirmed `major` rows in train/val, publish v9 with `review_flags.jsonl` (no v9 if nothing is dropped) | `review.py apply [--upload]` | `v9/` |
+
+- **Batching and caching** reuse `ClaudeJudge` from the LLM judge, through a `JudgeTask` (the review's prompt, schema and result type). Reviews are cached by prompt version, row and diagram, so a re-run only pays for what is new. An interrupted batch is resumed, not paid for twice.
+- **Cost:** about $0.002 per row on Sonnet 5.5 with the Batch API (measured by `--dry-run`). `run` stops if the projection is above `--max-usd` (default $5) unless `--yes` is given.
+- **Credentials:** `ANTHROPIC_API_KEY`, or an `ant auth login` profile.
+- **Follow-up rule:** a type whose confirmed `major` rate is above 5% gets a full review in a separate PR.
+
+```bash
+python scripts/review_graphs/review.py sample
+python scripts/review_graphs/review.py run --dry-run 10
+python scripts/review_graphs/review.py run
+python scripts/review_graphs/review.py sheet
+# fill `real` in outputs/review_graphs/check_sheet.csv
+python scripts/review_graphs/review.py report
+python scripts/review_graphs/review.py apply --upload
+```

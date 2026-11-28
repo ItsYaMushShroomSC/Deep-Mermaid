@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, TypedDict
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from deep_mermaid.config import JudgeConfig
 from deep_mermaid.data.diagram_types import infer_diagram_type
@@ -67,7 +67,7 @@ class JudgeRecord(TypedDict):
 @dataclass
 class Judgment:
     id: str
-    scores: Optional[JudgeScores]  # None when error is set
+    scores: Optional[Any]  # the task's result model (JudgeScores for the judge); None when error is set
     error: Optional[str]  # "refusal", "parse", "max_tokens", "errored", "expired", "api_529", ...
     model: Optional[str]  # judge model that produced it; "local" for empty predictions
     usage: dict = field(default_factory=dict)  # {"input_tokens", "output_tokens"} when billed
@@ -104,6 +104,23 @@ class CostEstimate:
                 f"(assuming {lo}-{hi} output tokens per judgment)")
 
 
+@dataclass(frozen=True)
+class JudgeTask:
+    """What ClaudeJudge asks and how it reads the answer. The default is the diagram judge;
+    scripts/review_graphs/ uses another task with the same batching, caching and cost logic.
+
+    ``version`` is part of the cache key: bump it on any change to the prompt or schema.
+    ``local`` answers a record without the API (e.g. an empty prediction), or returns None.
+    """
+
+    version: str
+    system: str
+    user_prompt: Callable[[JudgeRecord], str]
+    schema: dict
+    result_model: type[BaseModel]
+    local: Optional[Callable[[JudgeRecord], Optional[BaseModel]]] = None
+
+
 class Judge(Protocol):
     def judge(self, records: list[JudgeRecord], rejudge_errors: bool = False) -> list[Judgment]:
         """One Judgment per record, in the same order."""
@@ -117,9 +134,9 @@ def pred_hash(pred: str) -> str:
     return hashlib.sha1(pred.encode("utf-8")).hexdigest()[:16]
 
 
-def base_key(rec: JudgeRecord) -> str:
+def base_key(rec: JudgeRecord, version: str = PROMPT_VERSION) -> str:
     """Cache key without the judge model. Also used as the batch custom_id."""
-    raw = f"{PROMPT_VERSION}\x00{rec['id']}\x00{pred_hash(rec['pred'])}"
+    raw = f"{version}\x00{rec['id']}\x00{pred_hash(rec['pred'])}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -132,6 +149,17 @@ def _local_judgment(rec: JudgeRecord) -> Judgment:
     return Judgment(id=rec["id"], scores=scores, error=None, model=LOCAL_MODEL)
 
 
+def _judge_local(rec: JudgeRecord) -> Optional[JudgeScores]:
+    return _local_judgment(rec).scores if is_degenerate(rec["pred"]) else None
+
+
+DIAGRAM_JUDGE = JudgeTask(
+    version=PROMPT_VERSION, system=SYSTEM_PROMPT,
+    user_prompt=lambda rec: build_user_prompt(rec["text"], rec["ref"], rec["pred"]),
+    schema=OUTPUT_SCHEMA, result_model=JudgeScores, local=_judge_local,
+)
+
+
 def cost_usd(model: str, input_tokens: float, output_tokens: float, batch: bool) -> Optional[float]:
     price = PRICES_PER_MTOK.get(model)
     if price is None:
@@ -140,7 +168,7 @@ def cost_usd(model: str, input_tokens: float, output_tokens: float, batch: bool)
     return usd * (BATCH_DISCOUNT if batch else 1.0)
 
 
-def parse_message(message: Any) -> tuple[Optional[JudgeScores], Optional[str], dict]:
+def parse_message(message: Any, result_model: type[BaseModel] = JudgeScores) -> tuple[Optional[Any], Optional[str], dict]:
     """(scores, error, usage) from an SDK Message. Checks stop_reason before content."""
     usage = {}
     if getattr(message, "usage", None) is not None:
@@ -154,7 +182,7 @@ def parse_message(message: Any) -> tuple[Optional[JudgeScores], Optional[str], d
     if not text.strip():
         return None, "no_text", usage
     try:
-        return JudgeScores.model_validate_json(text), None, usage
+        return result_model.model_validate_json(text), None, usage
     except ValidationError:
         log.debug("unparseable judge output: %r", text[:500])
         return None, "parse", usage
@@ -166,8 +194,10 @@ def parse_message(message: Any) -> tuple[Optional[JudgeScores], Optional[str], d
 class JudgeCache:
     """Append-only JSONL of judgments. The latest entry per (key, model, effort) wins."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, result_model: type[BaseModel] = JudgeScores, version: str = PROMPT_VERSION):
         self.path = path
+        self.result_model = result_model
+        self.version = version
         self._by_model: dict[tuple[str, str, str], dict] = {}
         self._any_success: dict[str, dict] = {}
         if path.exists():
@@ -193,16 +223,15 @@ class JudgeCache:
 
     def put(self, key: str, effort: str, j: Judgment) -> None:
         e = {"key": key, "id": j.id, "model": j.model, "effort": effort,
-             "prompt_version": PROMPT_VERSION, "error": j.error, "usage": j.usage,
+             "prompt_version": self.version, "error": j.error, "usage": j.usage,
              "scores": j.scores.model_dump() if j.scores is not None else None}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(e) + "\n")
         self._index(e)
 
-    @staticmethod
-    def to_judgment(e: dict) -> Judgment:
-        scores = JudgeScores(**e["scores"]) if e.get("scores") is not None else None
+    def to_judgment(self, e: dict) -> Judgment:
+        scores = self.result_model(**e["scores"]) if e.get("scores") is not None else None
         return Judgment(id=e["id"], scores=scores, error=e.get("error"), model=e.get("model"),
                         usage=e.get("usage") or {}, cached=True)
 
@@ -214,15 +243,16 @@ class ClaudeJudge:
     """Judge backed by the Claude API. ``client`` is injectable for tests."""
 
     def __init__(self, cfg: JudgeConfig, client: Any = None, cache_dir: Optional[str | Path] = None,
-                 poll_s: float = 60.0, sleep: Callable[[float], None] = time.sleep):
+                 poll_s: float = 60.0, sleep: Callable[[float], None] = time.sleep, task: JudgeTask = DIAGRAM_JUDGE):
         self.cfg = cfg
+        self.task = task
         if client is None:
             import anthropic  # imported lazily so the module loads without the SDK configured
 
             client = anthropic.Anthropic()
         self.client = client
         self.cache_dir = Path(cache_dir if cache_dir is not None else cfg.cache_dir)
-        self.cache = JudgeCache(self.cache_dir / "judgments.jsonl")
+        self.cache = JudgeCache(self.cache_dir / "judgments.jsonl", task.result_model, task.version)
         self.pending_path = self.cache_dir / "pending_batch.json"
         self.poll_s = poll_s
         self.sleep = sleep
@@ -236,11 +266,14 @@ class ClaudeJudge:
         return {
             "model": self.cfg.model,
             "max_tokens": self.cfg.max_tokens,
-            "system": SYSTEM_PROMPT,
-            "messages": [{"role": "user", "content": build_user_prompt(rec["text"], rec["ref"], rec["pred"])}],
+            "system": self.task.system,
+            "messages": [{"role": "user", "content": self.task.user_prompt(rec)}],
             "output_config": {"effort": self.cfg.effort,
-                              "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
+                              "format": {"type": "json_schema", "schema": self.task.schema}},
         }
+
+    def _key(self, rec: JudgeRecord) -> str:
+        return base_key(rec, self.task.version)
 
     def _plan(self, records: list[JudgeRecord], rejudge_errors: bool
               ) -> tuple[list[Optional[Judgment]], list[int], int, int]:
@@ -249,16 +282,17 @@ class ClaudeJudge:
         to_send, n_cached, n_local = [], 0, 0
         seen: dict[str, int] = {}
         for i, rec in enumerate(records):
-            if is_degenerate(rec["pred"]):
-                results[i] = _local_judgment(rec)
+            local = self.task.local(rec) if self.task.local else None
+            if local is not None:
+                results[i] = Judgment(id=rec["id"], scores=local, error=None, model=LOCAL_MODEL)
                 n_local += 1
                 continue
-            hit = self.cache.lookup(base_key(rec), self.cfg.model, self.cfg.effort, rejudge_errors)
+            hit = self.cache.lookup(self._key(rec), self.cfg.model, self.cfg.effort, rejudge_errors)
             if hit is not None:
-                results[i] = JudgeCache.to_judgment(hit)
+                results[i] = self.cache.to_judgment(hit)
                 n_cached += 1
                 continue
-            k = base_key(rec)
+            k = self._key(rec)
             if k in seen:  # identical (id, pred) twice, e.g. repeated samples: send once
                 continue
             seen[k] = i
@@ -310,11 +344,11 @@ class ClaudeJudge:
             fresh = self._run_batch(sent) if self.cfg.mode == "batch" else self._run_sync(sent)
             for rec, j in zip(sent, fresh):
                 if j.scores is not None or j.error in FINAL_ERRORS:
-                    self.cache.put(base_key(rec), self.cfg.effort, j)
-            by_key = {base_key(rec): j for rec, j in zip(sent, fresh)}
+                    self.cache.put(self._key(rec), self.cfg.effort, j)
+            by_key = {self._key(rec): j for rec, j in zip(sent, fresh)}
             for i, rec in enumerate(records):
                 if results[i] is None:
-                    results[i] = by_key[base_key(rec)]
+                    results[i] = by_key[self._key(rec)]
         return results  # type: ignore[return-value]  # every slot is filled
 
     def _run_sync(self, records: list[JudgeRecord]) -> list[Judgment]:
@@ -332,7 +366,7 @@ class ClaudeJudge:
                 return Judgment(rec["id"], None, f"api_{e.status_code}", self.cfg.model)
             except anthropic.APIConnectionError:
                 return Judgment(rec["id"], None, "connection", self.cfg.model)
-            scores, error, usage = parse_message(msg)
+            scores, error, usage = parse_message(msg, self.task.result_model)
             return Judgment(rec["id"], scores, error, self.cfg.model, usage)
 
         with ThreadPoolExecutor(max_workers=max(1, self.cfg.max_concurrency)) as pool:
@@ -342,17 +376,17 @@ class ClaudeJudge:
         return out
 
     def _run_batch(self, records: list[JudgeRecord]) -> list[Judgment]:
-        reqs = [{"custom_id": base_key(r), "params": self.request_params(r)} for r in records]
+        reqs = [{"custom_id": self._key(r), "params": self.request_params(r)} for r in records]
         batch = self.client.messages.batches.create(requests=reqs)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.pending_path.write_text(json.dumps({
             "batch_id": batch.id, "model": self.cfg.model, "effort": self.cfg.effort,
-            "ids": {base_key(r): r["id"] for r in records},
+            "ids": {self._key(r): r["id"] for r in records},
         }), encoding="utf-8")
         log.info("submitted batch %s with %d requests (id saved to %s)", batch.id, len(reqs), self.pending_path)
         by_key = self._collect_batch(batch.id, self.cfg.model)
         self.pending_path.unlink(missing_ok=True)
-        return [by_key.get(base_key(r)) or Judgment(r["id"], None, "missing", self.cfg.model) for r in records]
+        return [by_key.get(self._key(r)) or Judgment(r["id"], None, "missing", self.cfg.model) for r in records]
 
     def _collect_batch(self, batch_id: str, model: str) -> dict[str, Judgment]:
         """Wait for a batch to end and turn its results into Judgments, by custom_id."""
@@ -372,7 +406,7 @@ class ClaudeJudge:
             ex_id = ids.get(r.custom_id, r.custom_id)
             kind = r.result.type
             if kind == "succeeded":
-                scores, error, usage = parse_message(r.result.message)
+                scores, error, usage = parse_message(r.result.message, self.task.result_model)
                 self._add_usage(usage)
                 out[r.custom_id] = Judgment(ex_id, scores, error, model, usage)
             else:  # "errored" | "canceled" | "expired": transient, retried on the next run

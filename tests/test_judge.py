@@ -223,12 +223,13 @@ def test_second_run_makes_no_calls(tmp_path):
     assert m2.created == [] and all(x.cached for x in out)
 
 
-def test_changed_prediction_or_prompt_version_triggers_new_call(tmp_path, monkeypatch):
+def test_changed_prediction_or_prompt_version_triggers_new_call(tmp_path):
+    import dataclasses
     j, m = make_judge(tmp_path, mode="sync")
     j.judge([rec(0)])
     j.judge([rec(0, pred=SEQ)])
     assert len(m.created) == 2
-    monkeypatch.setattr("deep_mermaid.eval.judge.PROMPT_VERSION", "v-test")
+    j.task = dataclasses.replace(j.task, version="v-test")  # the prompt version is part of the cache key
     j.judge([rec(0)])
     assert len(m.created) == 3
 
