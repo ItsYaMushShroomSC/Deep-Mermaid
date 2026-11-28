@@ -15,12 +15,12 @@ pytest                 # run the test suite
 ```
 
 ### Dataset access
-We train on [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed) (tag `v4`, pinned in `configs/baseline.yaml`): 18,094 text-to-Mermaid pairs for 7 diagram types, in which every diagram parses with Mermaid 12.3.0. It is a cleaned copy of `Celiadraw/text-to-mermaid` plus real rows from four more public datasets for the non-flowchart types. It stores each diagram's type in `diagram_type` and a train/val/test assignment in `split` (14,591 / 1,751 / 1,752). The split is group-aware: near-duplicate prompts or diagrams always share a split, so no test row has a near-copy in train. The repo is **private**, so to load it:
+We train on [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed) (tag `v6`, pinned in `configs/baseline.yaml`): 18,050 text-to-Mermaid pairs for 7 diagram types, in which every diagram parses with Mermaid 12.3.0. It is a cleaned copy of `Celiadraw/text-to-mermaid` plus real rows from four more public datasets for the non-flowchart types. It stores each diagram's type in `diagram_type` and a train/val/test assignment in `split` (14,556 / 1,744 / 1,750). The split is group-aware: near-duplicate prompts or diagrams always share a split, so no test row has a near-copy in train. The repo is **private**, so to load it:
 1. Join the `Deep-Mermaid-SCJ` organization on Hugging Face.
 2. Create a **Read** token at huggingface.co/settings/tokens.
 3. Run `hf auth login` (in the venv) and paste the token there. Don't paste it anywhere else.
 
-How it was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/) (the cleaned Celiadraw rows) and [scripts/expand_dataset/](scripts/expand_dataset/) (the added sources, frozen split and prompt rewrites).
+How it was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/) (the cleaned Celiadraw rows) and [scripts/expand_dataset/](scripts/expand_dataset/) (the added sources, frozen split and prompt rewrites). v5 fixed 45 diagrams ([scripts/fix_graph_issues/](scripts/fix_graph_issues/)) and v6 dropped 44 rows over the structure-aware model's size caps ([scripts/apply_caps/](scripts/apply_caps/)).
 
 ### Evaluation tools
 The Mermaid syntax validator needs Node ≥ 22.12:
@@ -92,18 +92,18 @@ python scripts/agreement.py score --judgments <eval dir>/judgments.json --sheet 
 If the judge's `overall` agreement is poor (Spearman < 0.5 or within-1 < 80%), switch `eval.judge.model` to `claude-sonnet-5-5` and re-check.
 
 ## Baseline results
-_To be filled in from the GPU-trained baseline:_ `python scripts/evaluate.py --ckpt <best>` on the v4 test split (1,752 examples), T=1.0, seed 0. Train on v4 first: models trained on v2 or v3 have seen some v4 test rows.
+_To be filled in from the GPU-trained baseline:_ `python scripts/evaluate.py --ckpt <best>` on the v6 test split (1,750 examples), T=1.0, seed 0. Train on v4 or later first: models trained on v2 or v3 have seen some of these test rows.
 
 | Type | n | Validity | Type acc | BLEU | chrF | EM | Judge overall (1–5) |
 |---|---|---|---|---|---|---|---|
 | flowchart | 530 | | | | | | |
-| sequenceDiagram | 387 | | | | | | |
+| sequenceDiagram | 385 | | | | | | |
 | classDiagram | 289 | | | | | | |
 | stateDiagram | 258 | | | | | | |
 | erDiagram | 137 | | | | | | |
 | mindmap | 111 | | | | | | |
 | gantt | 40 | | | | | | |
-| **overall** | **1,752** | | | | | | |
+| **overall** | **1,750** | | | | | | |
 
 Test loss / perplexity: _tbd_ · Checkpoint: _tbd_ (W&B run, step, val loss)
 

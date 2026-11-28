@@ -37,9 +37,9 @@ Current `MermaidDatasetFixed` (before PR 1 adds data, §4c):
 | state | 498 | 6 / 12 / 13 | states |
 | mindmap | 135 | 21 / 21 / 25 | ~14 test examples |
 
-- **N = 60 queries, with a cap of 48 entities per graph (decided 2026-11-24).** Part 1 ignores graphs with more than 48 entities, so every graph it trains on has at least 12 spare slots. Pair head: 60×60 = 3,600 pairs, still cheap.
+- **N = 60 queries, with a cap of 48 entities per graph (decided 2026-11-24).** No graph in the dataset has more than 48 entities (v6, below), so Part 1 always has at least 12 spare slots. Pair head: 60×60 = 3,600 pairs, still cheap.
   - **Measured on v4 (PR 2–3):** only mindmaps exceed 48 entities, about 15–25 of 1,106 (max 77, p99 51), roughly 0.1% of the dataset. The largest of the other types: sequence ~46, state 35, gantt ~30, flowchart 22, class 14, ER 13.
-  - **The rows stay in the dataset.** The cap is applied when Part 1 loads its data (PR 5), which logs how many graphs it skipped. The baseline and Part 2 (the renderer) use every row.
+  - **Over-cap rows are dropped from the dataset (v6, PR 3b, decided 2026-11-27)**, from every split, so the baseline, Part 1 and Part 2 all use the same rows. This replaces skipping them at load. On v5, 20 mindmaps (49–77 entities, all train) were dropped. The caps live in `deep_mermaid/graph/caps.py`.
 - After PR 1, every type has ≥ 1,000 rows (§4c). One model is trained on all 7 types together.
 - **Mindmap test has only 14 real rows**, so its score is noisy. Report it with that caveat (e.g. a bootstrap interval).
 
@@ -183,14 +183,14 @@ The parser can't be wrong relative to the code, but the **code can be wrong rela
 ## 5. Part 1: structural prediction module
 
 - **Input memory:** H (cached) + a type embedding τ prepended as one extra memory token.
-- **Queries:** N=60 learned embeddings (+ τ added; graphs over 48 entities are skipped, §2), 6-layer Transformer decoder, d=512, cross-attends to H. Aux losses after every layer (DETR deep supervision).
+- **Queries:** N=60 learned embeddings (+ τ added; no graph has more than 48 entities, §2), 6-layer Transformer decoder, d=512, cross-attends to H. Aux losses after every layer (DETR deep supervision).
 - **Per-slot heads:**
   - existence: sigmoid
   - entity kind + categorical attrs (shape, status, annotation): softmax heads, masked by type
   - **Labels (decided):** predicted by Part 1, using the two pieces below. The alternative (the renderer writes labels) is rejected: under the strict bottleneck the renderer never sees the description, so it couldn't know the label text.
   - **label embedding**: linear → 1024-d, trained to match the frozen Qwen3 embedding of the gold label (cosine). Cheap, used in the matching cost.
   - **label decoder**: a small shared decoder (2 layers, Qwen vocab) prefixed with the slot vector and cross-attending to H, so it can copy words from the description. It writes labels and **free-text attrs** (class members, ER attribute blocks, gantt timing). Run only on matched slots during training.
-    - **Length caps (decided 2026-11-24):** labels **16** Qwen tokens, free-text attrs **64**. Longer targets are **cut at the cap**; the graph itself is kept.
+    - **Length caps (decided 2026-11-24):** labels **16** Qwen tokens, free-text attrs **64**. **Rows with a longer target are dropped from the dataset (v6, decided 2026-11-27)** rather than cut at the cap, since a cut label no longer matches the gold code. On v5 that was 22 rows with a long label and 2 with a long free-text attr (2 of them in test).
     - **Measured on v4:**
       - Labels: p99 ≤ 11 per type. About 30 of ~180k labels are longer than 16 (sequence messages 20, ER 4, a few in flowchart/state), with a max of 22.
       - Free-text attrs: class member blocks have p99 43 and max 99, and 4 of 13,309 are longer than 64. ER attribute blocks (max 33) and gantt timing (max 44) always fit.

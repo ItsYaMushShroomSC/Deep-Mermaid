@@ -26,10 +26,10 @@ from deep_mermaid.data import load_examples  # noqa: E402
 from deep_mermaid.eval.mermaid_validity import validate_mermaid  # noqa: E402
 from deep_mermaid.graph import canonicalize_ids, extract_graphs, graphs_equal, render  # noqa: E402
 from deep_mermaid.graph.extract import MIN_PER_WORKER, default_workers  # noqa: E402
+from deep_mermaid.graph.caps import FREE_TEXT_CAP, LABEL_CAP, MAX_ENTITIES  # noqa: E402
 from deep_mermaid.graph.vocab import FREE_TEXT  # noqa: E402
 
 TYPES = ("flowchart", "stateDiagram", "mindmap", "sequenceDiagram", "classDiagram", "erDiagram", "gantt")
-MAX_ENTITIES, LABEL_CAP, FREE_TEXT_CAP = 48, 16, 64  # architecture §2 and §5
 
 
 def validate_parallel(codes: list[str]) -> list:
