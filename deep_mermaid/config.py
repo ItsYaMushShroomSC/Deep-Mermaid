@@ -175,6 +175,7 @@ class Part1Config:
     aux_weight: float = 1.0  # weight of each earlier decoder layer's slot losses (DETR: 1)
     label_cache_dir: str = "outputs/encoder_cache"
     exist_threshold: float = 0.5  # decoding keeps slots with p_exist above this
+    text_chunk: int = 512  # label-decoder rows per checkpointed chunk in the loss (bounds activation memory)
 
 
 @dataclass

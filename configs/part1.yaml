@@ -97,6 +97,7 @@ part1:
   aux_weight: 1.0
   label_cache_dir: outputs/encoder_cache
   exist_threshold: 0.5
+  text_chunk: 512
 
 generation:
   temperature: 1.0               # 0 -> greedy

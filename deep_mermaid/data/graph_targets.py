@@ -223,6 +223,7 @@ class GraphCollator:
                  label_index: Optional[dict[str, int]] = None):
         self.s = specials
         self.label_table, self.label_index = label_table, label_index or {}
+        self._warned = False
 
     def __call__(self, items: list[dict]) -> GraphBatch:
         src_ids, src_mask, memory = pad_sources(items, self.s.pad_id)
@@ -238,9 +239,19 @@ class GraphCollator:
         label_emb = None
         if self.label_table is not None:
             label_emb = torch.zeros((len(labels), self.label_table.shape[1]), dtype=self.label_table.dtype)
+            missing = 0
             for k, lbl in enumerate(labels):
                 if lbl:
-                    label_emb[k] = self.label_table[self.label_index[lbl]]
+                    i = self.label_index.get(lbl)
+                    if i is None:  # not in the cache: a zero vector makes its cosine cost and loss constant
+                        missing += 1
+                    else:
+                        label_emb[k] = self.label_table[i]
+            if missing and not self._warned:
+                log.warning("%d gold label(s) in a batch have no cached embedding; their label-cosine terms "
+                            "are skipped (build the label cache from every split you train or validate on)",
+                            missing)
+                self._warned = True
 
         ent_rows = [(offsets[b] + i, f, toks) for b, t in enumerate(tg) for i, f, toks in t.ent_text]
         rel_rows = [(rel_offsets[b] + k, f, toks) for b, t in enumerate(tg) for k, f, toks in t.rel_text]

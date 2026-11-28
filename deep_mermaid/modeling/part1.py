@@ -118,8 +118,12 @@ class StructuralPredictor(nn.Module):
         return self.bridge(h), batch.src_mask
 
     def forward(self, batch, type_ids: Optional[torch.Tensor] = None, criterion=None) -> Part1Output:
-        """Run the slots. ``type_ids``: the type to condition on (gold in training);
-        None uses the type head's prediction. With ``criterion``, also the loss."""
+        """Run the slots. ``type_ids``: the type to condition on. None uses the gold type when a
+        ``criterion`` is given (the loss needs the gold type's masks: a wrongly predicted type
+        would mask out the gold classes), else the type head's prediction. With ``criterion``,
+        also the loss."""
+        if type_ids is None and criterion is not None:
+            type_ids = batch.type_ids
         mem, mask = self.memory_from(batch)
         B = mem.shape[0]
         last = mask.sum(1) - 1  # Qwen attention is causal: only the last real token has read everything
