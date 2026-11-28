@@ -14,7 +14,7 @@
 | 6. Drop confirmed `major` rows in train/val, publish v9 with `review_flags.jsonl` (no v9 if nothing is dropped) | `review.py apply [--upload]` | `v9/` |
 
 - **Batching and caching** reuse `ClaudeJudge` from the LLM judge, through a `JudgeTask` (the review's prompt, schema and result type). Reviews are cached by prompt version, row and diagram, so a re-run only pays for what is new. An interrupted batch is resumed, not paid for twice.
-- **Cost:** about $0.002 per row on Sonnet 5.5 with the Batch API (measured by `--dry-run`). `run` stops if the projection is above `--max-usd` (default $5) unless `--yes` is given.
+- **Cost:** estimated at ~$2.40 for the 1,050 rows on Sonnet 5.5 with the Batch API (plan 004). `--dry-run` measures the real cost per row. `run` stops if the projection is above `--max-usd` (default $5) unless `--yes` is given.
 - **Credentials:** `ANTHROPIC_API_KEY`, or an `ant auth login` profile.
 - **Follow-up rule:** a type whose confirmed `major` rate is above 5% gets a full review in a separate PR.
 
