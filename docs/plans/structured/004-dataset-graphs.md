@@ -41,12 +41,8 @@ Store every row's gold graph in the HF dataset, so Part 1, Part 2 and the graph 
 
 **Size:** Part A ~300 lines, Part B ~300 lines.
 
-## Open questions for review
-1. **One PR or two?** Part A unblocks PRs 5 and 6 right away. Part B needs a batch run and a human check, so it takes longer.
-   - **Recommendation:** two code PRs (4a: v7, 4b: review and v8) under this one plan.
-2. **Review model: Haiku 5.5 or Sonnet 5.5?** On the sample the cost is small either way (~$0.12 vs ~$2.40).
-   - **Recommendation:** Sonnet 5.5. It's more reliable at spotting subtle mismatches, and the human check is cheaper when there are fewer false flags.
-3. **Store `output_renamed` in the dataset, or compute it at load?** It costs one column, and computing it at load needs Node and ~1 minute per run.
-   - **Recommendation:** store it.
-4. **Sample size: 150 per type?** That puts the 95% interval on a type's mismatch rate within about ±4 points when the rate is around 5%.
-   - **Recommendation:** 150 per type. Raise it only for a type whose interval is too wide to act on.
+## Decisions (2026-11-27)
+1. **Two code PRs under this plan:** 4a publishes v7 (graph columns) so PRs 5 and 6 can start, and 4b runs the review and publishes v8.
+2. **Review model: Sonnet 5.5** (~$2.40 on the sample). It's more reliable at spotting subtle mismatches, so the human check sees fewer false flags.
+3. **`output_renamed` is stored in the dataset**, not computed at load.
+4. **150 rows per type** (1,050 in total), which puts the mismatch rate within about ±4 points around 5%.
