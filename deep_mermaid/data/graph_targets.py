@@ -191,6 +191,7 @@ class GraphBatch:
     rel_tgt: torch.Tensor  # (R,)
     rel_kind: torch.Tensor  # (R,)
     rel_attrs: dict[str, torch.Tensor]  # (R,) each
+    rel_has_label: torch.Tensor  # (R,) bool
     graph_attrs: dict[str, torch.Tensor]  # (B,) each
     ent_text: TextBatch
     rel_text: TextBatch
@@ -244,6 +245,8 @@ class GraphCollator:
         ent_rows = [(offsets[b] + i, f, toks) for b, t in enumerate(tg) for i, f, toks in t.ent_text]
         rel_rows = [(rel_offsets[b] + k, f, toks) for b, t in enumerate(tg) for k, f, toks in t.rel_text]
         graph_rows = [(b, f, toks) for b, t in enumerate(tg) for f, toks in t.graph_text]
+        rel_has_label = torch.zeros(sum(len(t.rel_kind) for t in tg), dtype=torch.bool)
+        rel_has_label[[r for r, _, _ in rel_rows]] = True
         pad, eos = self.s.pad_id, self.s.eos_id
         names_e, names_r, names_g = tg[0].ent_attrs, tg[0].rel_attrs, tg[0].graph_attrs
         return GraphBatch(
@@ -258,6 +261,7 @@ class GraphCollator:
             rel_batch=torch.tensor([b for b, t in enumerate(tg) for _ in t.rel_kind], dtype=torch.long),
             rel_src=cat(lambda t: t.rel_src), rel_tgt=cat(lambda t: t.rel_tgt), rel_kind=cat(lambda t: t.rel_kind),
             rel_attrs={n: cat(lambda t, n=n: t.rel_attrs[n]) for n in names_r},
+            rel_has_label=rel_has_label,
             graph_attrs={n: torch.tensor([t.graph_attrs[n] for t in tg], dtype=torch.long) for n in names_g},
             ent_text=_text_batch(ent_rows, pad, eos),
             rel_text=_text_batch(rel_rows, pad, eos),

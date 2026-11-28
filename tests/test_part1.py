@@ -37,6 +37,10 @@ class WordTok:
             out.append(self.ids[w])
         return out
 
+    def decode(self, ids, skip_special_tokens=False):
+        inv = {v: k for k, v in self.ids.items()}
+        return " ".join(inv.get(i, f"<{i}>") for i in ids if i >= 3)
+
 
 def flowchart():
     return Graph("flowchart", {"direction": "TB"}, [
@@ -122,8 +126,8 @@ def test_build_target_rejects_broken_graphs(hv):
         build_target(g, hv, WordTok())
 
 
-def items(hv, graphs=GRAPHS, seed=0):
-    tok, gen = WordTok(), torch.Generator().manual_seed(seed)
+def items(hv, graphs=GRAPHS, seed=0, tok=None):
+    tok, gen = tok or WordTok(), torch.Generator().manual_seed(seed)
     out = []
     for k, make in enumerate(graphs):
         g = make()
@@ -154,6 +158,7 @@ def test_collate(hv):
     assert et.owner.tolist()[:3] == [0, 1, 2]
     assert et.tokens_in[0, 1:3].tolist() == et.labels[0, :2].tolist() and et.labels[0, 2] == SPECIALS.eos_id
     assert b.rel_text.owner.tolist() == [1, 2, 5]  # "yes", "holds", "retry"
+    assert b.rel_has_label.nonzero().squeeze(-1).tolist() == [1, 2, 5]
     assert b.graph_text.owner.tolist() == [2, 2]
     moved = b.to("cpu")
     assert moved.ent_attrs.keys() == b.ent_attrs.keys() and len(moved.ent_text) == len(et)
@@ -245,11 +250,13 @@ def test_loss_backprops_to_every_trainable_part(hv):
     model = tiny_model(hv)
     out = model(b, type_ids=b.type_ids, criterion=Part1Criterion(model.cfg))
     assert torch.isfinite(out.loss)
-    assert set(out.parts) == {"exist", "kind", "attr", "label_cos", "rel", "rel_attr", "graph_attr", "text", "type"}
+    assert set(out.parts) == {"exist", "kind", "attr", "has_label", "label_cos", "rel", "rel_attr", "graph_attr",
+                              "text", "type"}
     out.loss.backward()
     for name in ("queries.weight", "bridge.0.weight", "exist_head.weight", "pair_mlp.0.weight",
                  "rel_kind_head.weight", "label_decoder.token_emb.weight", "label_decoder.field_emb.weight",
-                 "type_head.weight", "label_emb_head.weight"):
+                 "type_head.weight", "label_emb_head.weight", "has_label_head.weight",
+                 "rel_has_label_head.weight"):
         p = dict(model.named_parameters())[name]
         assert p.grad is not None and p.grad.abs().sum() > 0, name
 
@@ -281,9 +288,11 @@ def test_label_embeddings_are_normalized_and_padding_free(tmp_path, fake_tokeniz
 
 # ---------------------------------------------------------------- tiny overfit
 
-def test_overfits_four_graphs(hv):
-    """Learns 4 graphs (4 types) exactly: existence, kinds, attrs, relations and teacher-forced text."""
-    its = items(hv)
+@pytest.fixture(scope="module")
+def trained(hv):
+    """A tiny model trained on the 4 graphs, with its batch and tokenizer."""
+    tok = WordTok()
+    its = items(hv, tok=tok)
     table, index = label_table(its)
     b = GraphCollator(SPECIALS, table, index)(its)
     model = tiny_model(hv)
@@ -294,7 +303,12 @@ def test_overfits_four_graphs(hv):
         opt.zero_grad()
         out.loss.backward()
         opt.step()
-    model.eval()
+    return model.eval(), b, tok, crit
+
+
+def test_overfits_four_graphs(trained):
+    """Learns 4 graphs (4 types) exactly: existence, kinds, attrs, relations and teacher-forced text."""
+    model, b, _, crit = trained
     with torch.no_grad():
         out = model(b, criterion=crit)  # type from the type head
         so = out.final
@@ -321,3 +335,31 @@ def test_overfits_four_graphs(hv):
             assert torch.equal(pred, gold), bi
             start += n
         assert out.parts["text"] < 0.05
+
+
+def test_decoding_reproduces_the_learned_graphs(trained):
+    from deep_mermaid.graph.schema import graphs_equal
+    from deep_mermaid.graph.vocab import apply_vocab
+    from deep_mermaid.modeling.part1_decode import predict
+
+    model, b, tok, _ = trained
+    preds = predict(model, b, tok, SPECIALS.eos_id, SPECIALS.pad_id)  # type from the type head
+    for p, make in zip(preds, GRAPHS):
+        ok, why = graphs_equal(p.graph, apply_vocab(make(), model.hv.raw))
+        assert ok, (make.__name__, why)
+        assert all(x > 0.5 for x in p.exist_probs) and len(p.exist_probs) == len(make().entities)
+    assert model.training is False
+
+
+def test_graph_metrics(hv):
+    from deep_mermaid.training.part1_eval import format_graph_table, graph_metrics
+
+    gold = [flowchart(), state()]
+    wrong = flowchart()
+    wrong.entities[2].label = "Finished"          # 1 of 3 entities wrong, so 1 of 2 relations too
+    m = graph_metrics([wrong, state()], gold, hv.raw)
+    assert m["overall"]["graph_exact"] == 0.5 and m["overall"]["type_acc"] == 1.0
+    f = m["per_type"]["flowchart"]
+    assert f["graph_exact"] == 0.0 and f["entity_f1"] == pytest.approx(2 / 3) and f["relation_f1"] == 0.5
+    assert m["per_type"]["stateDiagram"]["relation_f1"] == 1.0
+    assert "overall" in format_graph_table(m)

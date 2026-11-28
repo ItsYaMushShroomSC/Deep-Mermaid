@@ -39,8 +39,8 @@ After this PR:
 H (cached Qwen states, S ≤ 128 × 1024) ─► bridge Linear+LN ─► 512-d memory, with τ prepended
                                                     │
  61 queries (60 entity slots + 1 graph slot) + τ ─► 6-layer decoder, d=512 ─► q_0 … q_59, q_g
-   per slot:   exist (sigmoid) · kind · categorical attrs · label embedding (→ 1024-d)
-   per pair:   MLP([q_i; q_j; q_i⊙q_j]) ─► relation kind (incl. none) · relation attrs
+   per slot:   exist (sigmoid) · kind · categorical attrs · label embedding (→ 1024-d) · has label
+   per pair:   MLP([q_i; q_j; q_i⊙q_j]) ─► relation kind (incl. none) · relation attrs · has label
    graph slot: categorical graph attrs (direction, dateFormat, autonumber)
    type head:  last-token state of H ─► diagram type
    label decoder (2 layers, Qwen vocab, cross-attends to memory), prefixed with [vector; field]:
@@ -64,6 +64,7 @@ H (cached Qwen states, S ≤ 128 × 1024) ─► bridge Linear+LN ─► 512-d m
   | existence BCE | all 60 slots; unmatched slots are "no object" | 1, no-object 0.1 |
   | kind CE, categorical attr CE | matched slots | 1 |
   | label cosine | matched slots with a label | 1 |
+  | has label (BCE) | matched slots, gold relations | 1 |
   | label/free-text token CE | matched slots, gold relations with a label, graph text | 1 |
   | relation kind CE | all ordered pairs of **matched** slots, diagonal included; no relation → `none` | 1, `none` 0.2 |
   | relation attr CE | gold relations | 1 |
@@ -77,7 +78,8 @@ H (cached Qwen states, S ≤ 128 × 1024) ─► bridge Linear+LN ─► 512-d m
 1. Keep slots with `p_exist > 0.5` (configurable).
 2. Kind and attributes: argmax inside the type mask.
 3. Relations: argmax of the pair head over kept slots. `none` means no relation.
-4. Text: greedy label decoder for each kept slot, each relation that needs a label, and each free-text field the type uses.
+4. Text: greedy label decoder for each kept slot and relation whose **has-label** head says yes, and each free-text field the kind carries.
+   - The has-label heads were added in 5b: without them, decoding can't tell a labelled transition from a bare one, or a state from a start/end marker.
 5. Build a `Graph` and put it in canonical order (`canonicalize`).
 
 No other repairs, for example a message with two senders. They pass through to the renderer and are **counted** in the eval report, so we can see how often they happen.

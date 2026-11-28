@@ -1,6 +1,7 @@
-"""Train the baseline (docs/plans/05-train.md).
+"""Train the baseline (docs/plans/05-train.md) or Part 1 (docs/plans/structured/005-part1-predictor.md).
 
     python scripts/train.py --config configs/baseline.yaml [overrides...]
+    python scripts/train.py --config configs/part1.yaml  # model.arch=part1: the structural predictor
     python scripts/train.py --overfit 32                 # end-to-end sanity check
     python scripts/train.py --resume outputs/baseline/<run>
     python scripts/train.py --upload-only outputs/baseline/<run>   # upload best/ to its W&B run
@@ -24,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from deep_mermaid.config import load_config  # noqa: E402
 
-OVERFIT_OVERRIDES = ["model.dropout=0.0", "train.max_steps=1000", "train.warmup_steps=50",
+OVERFIT_OVERRIDES = ["model.dropout=0.0", "part1.dropout=0.0", "train.max_steps=1000", "train.warmup_steps=50",
                      "train.eval_every=100", "train.gen_eval_every=500"]
 
 
@@ -99,30 +100,28 @@ def main() -> None:
     cfg, run_dir, overfit = resolve_run(args)
 
     from deep_mermaid.data import build_datasets, load_tokenizer
-    from deep_mermaid.modeling import build_model
+    from deep_mermaid.modeling import build_model, build_part1
     from deep_mermaid.training import train
+    from deep_mermaid.training.tasks import make_task
 
     tokenizer = load_tokenizer(cfg.model)
     datasets = build_datasets(cfg, tokenizer)
     if overfit:
         sub = overfit_subset(datasets["train"], overfit, cfg.seed)
         datasets = {"train": sub, "val": sub}
-    model = build_model(cfg, tokenizer)
+    model = build_part1(cfg, tokenizer) if cfg.model.arch == "part1" else build_model(cfg, tokenizer)
+    task = make_task(cfg, tokenizer)
     n_train = model.num_parameters(trainable_only=True)
     logging.info("run dir %s | trainable params %.1fM | train %d / val %d", run_dir, n_train / 1e6,
                  len(datasets["train"]), len(datasets["val"]))
 
     result = train(cfg, model, tokenizer, datasets, run_dir=run_dir, resume=bool(args.resume),
-                   overfit=bool(overfit))
+                   overfit=bool(overfit), task=task)
     logging.info("done: best val loss %.4f at step %s -> %s", result.best_val_loss, result.best_step, result.best_dir)
 
-    if overfit:  # pass criteria (plan decision 10)
-        m = result.gen_metrics["overall"] if result.gen_metrics else {}
-        train_loss = result.val_history[-1][1] if result.val_history else float("inf")  # val set == train set
-        em, valid = m.get("exact_match", 0.0), m.get("validity")
-        ok = train_loss < 0.05 and em >= 0.95 and (valid is None or valid == 1.0)
-        print(f"\nOVERFIT {'PASS' if ok else 'FAIL'}: loss {train_loss:.4f} (< 0.05), exact match {em:.1%} "
-              f"(>= 95%), validity {'n/a' if valid is None else f'{valid:.1%}'} (100%)")
+    if overfit:  # pass criteria: 05-train.md decision 10 (baseline), plan 005 step 10 (Part 1)
+        ok, msg = task.overfit_verdict(result)
+        print(f"\nOVERFIT {'PASS' if ok else 'FAIL'}: {msg}")
         sys.exit(0 if ok else 1)
 
 

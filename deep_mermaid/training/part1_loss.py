@@ -122,14 +122,17 @@ class Part1Criterion:
             attr = [x for n, lg in so.ent_attrs.items()
                     if (x := _ce(lg[m.batch, m.slot], batch.ent_attrs[n])) is not None]
             parts["attr"] = cfg.w_attr * sum(attr, zero)
+            parts["has_label"] = cfg.w_has_label * F.binary_cross_entropy_with_logits(
+                so.has_label[m.batch, m.slot], batch.ent_has_label.float())
             if batch.ent_label_emb is not None and bool(batch.ent_has_label.any()):
                 sel = batch.ent_has_label
                 pred = so.label_emb[m.batch[sel], m.slot[sel]]
                 parts["label_cos"] = cfg.w_label_cos * (1 - (pred * batch.ent_label_emb[sel].to(pred)).sum(-1)).mean()
 
-        rel, rel_attr, pair_vecs = self.relation_losses(model, so, batch, m)
+        rel, rel_attr, rel_label, pair_vecs = self.relation_losses(model, so, batch, m)
         parts["rel"] = cfg.w_rel * rel
         parts["rel_attr"] = cfg.w_rel_attr * rel_attr
+        parts["has_label"] = parts.get("has_label", zero) + cfg.w_has_label * rel_label
         g = [x for n, lg in so.graph_attrs.items() if (x := _ce(lg, batch.graph_attrs[n])) is not None]
         parts["graph_attr"] = cfg.w_graph_attr * sum(g, zero)
         return parts, pair_vecs
@@ -165,7 +168,7 @@ class Part1Criterion:
         zero = so.exist.new_zeros(())
         D = so.q.shape[-1]
         if not pb:
-            return zero, zero, so.q.new_zeros((0, D))
+            return zero, zero, zero, so.q.new_zeros((0, D))
         pb, pi, pj, tgt = torch.cat(pb), torch.cat(pi), torch.cat(pj), torch.cat(tgt)
         pv = model.pair_vectors(so.q[pb, pi], so.q[pb, pj])
         logits = model.rel_kind_logits(pv, batch.type_ids[pb])
@@ -178,13 +181,15 @@ class Part1Criterion:
         for r, pos in rel_pos:
             order[r] = pos
         rel_pv = pv[order]
-        rel_attr = zero
+        rel_attr, rel_label = zero, zero
         if R:
             for n, lg in model.rel_attr_logits(rel_pv, batch.type_ids[batch.rel_batch]).items():
                 x = _ce(lg, batch.rel_attrs[n])
                 if x is not None:
                     rel_attr = rel_attr + x
-        return rel, rel_attr, rel_pv
+            rel_label = F.binary_cross_entropy_with_logits(model.rel_has_label_logits(rel_pv),
+                                                           batch.rel_has_label.float())
+        return rel, rel_attr, rel_label, rel_pv
 
     # ------------------------------------------------------------ last layer only
 

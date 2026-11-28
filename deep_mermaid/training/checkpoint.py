@@ -60,7 +60,8 @@ def _weights(model) -> dict[str, torch.Tensor]:
 
 # ------------------------------------------------------------------ best/
 
-def save_best(model, cfg: Config, path: str | Path, meta: dict) -> None:
+def save_best(model, cfg: Config, path: str | Path, meta: dict, extra_files: Optional[dict[str, str]] = None) -> None:
+    """extra_files: {name: text} written next to the weights (e.g. Part 1's graph_vocab.yaml)."""
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -68,6 +69,8 @@ def save_best(model, cfg: Config, path: str | Path, meta: dict) -> None:
     save_file(_weights(model), tmp / WEIGHTS)
     save_config(cfg, tmp / "config.yaml")
     (tmp / "meta.json").write_text(json.dumps(meta, indent=2))
+    for name, text in (extra_files or {}).items():
+        (tmp / name).write_text(text, encoding="utf-8")
     _swap_in(tmp, path)
 
 
@@ -78,9 +81,15 @@ def load_best(path: str | Path, model=None, tokenizer=None, device=None):
     meta = json.loads((path / "meta.json").read_text())
     if model is None:
         from deep_mermaid.data import load_tokenizer
-        from deep_mermaid.modeling import build_model
+        from deep_mermaid.modeling import build_model, build_part1
 
-        model = build_model(cfg, tokenizer or load_tokenizer(cfg.model))
+        tokenizer = tokenizer or load_tokenizer(cfg.model)
+        if cfg.model.arch == "part1":  # heads sized by the vocab saved with the checkpoint, not the repo's
+            from deep_mermaid.graph.head_vocab import HeadVocab
+
+            model = build_part1(cfg, tokenizer, HeadVocab.load(path / "graph_vocab.yaml"))
+        else:
+            model = build_model(cfg, tokenizer)
     model.load_trainable_state_dict(load_file(path / WEIGHTS))
     if device is not None:
         model.to(device)
