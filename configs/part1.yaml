@@ -17,7 +17,7 @@ data:
       code_field: output
       graph_field: graph                              # gold graph (v7+), Part 1's target
       type_field: diagram_type                        # stored label; null -> infer from code
-      revision: bc021a93fa28714f608cfda44bdeca6dcef6d543  # v8; bump to v9 (PR 4c) for the final run
+      revision: b46b187aef7e91f78573c97b6b40bc9ce0d3abbb  # tag v10 = v9 - 2 rows over the caps; same as baseline.yaml
   split_ratios: [0.8, 0.1, 0.1]
   split_seed: 0                                       # separate from top-level seed: test set stays fixed
   max_src_len: 128
