@@ -95,9 +95,9 @@ graph tokens ─► shared embedding (Qwen vocab + ~300 structural) + position +
 - Renderer with description access (issue #20)
 - Training on predicted or noisy graphs (rejected in the architecture, "faithful renderer")
 
-## Decisions to settle
-1. **Structural tokens as new tokens** (recommended), or as plain Qwen text (`shape=rect`)? Plain text needs no vocab and passes unseen values through, but makes inputs ~2–3× longer (sequence p99 would pass 1,500).
-2. **Graph input cap 1,024 positions** (recommended), or keep 512 and drop the 84 longer rows (80 of them sequence)? Dropping them would also remove them from Part 1 and the baseline, since all three use the same rows.
-3. **Greedy decoding by default** for the renderer (recommended): it is transcribing a graph, not writing freely. The baseline samples at temperature 1.0. PR 7 reports both models at the same settings.
-4. **One code PR** (recommended), since ~800 lines is within our usual size, or split serialization + data (6a) from the model + training (6b)?
-5. **Rule-based reference in the training check** (recommended): cheap, and it gives the bar for architecture Q3 before PR 7.
+## Decisions (2026-11-28, all with the recommended option)
+1. **Structural markers are new tokens** built from `vocab.yaml`, not plain Qwen text (`shape=rect`). Plain text would pass unseen values through but make inputs ~2–3× longer (sequence p99 over 1,500).
+2. **Graph input cap: 1,024 positions.** Keeping 512 would drop 84 train rows (80 sequence), and from Part 1 and the baseline too, since all three use the same rows.
+3. **Greedy decoding by default**: the renderer transcribes a graph, it doesn't write freely. The baseline samples at temperature 1.0; PR 7 reports both models at the same settings.
+4. **One code PR** (~800 lines, within our usual size).
+5. **Rule-based reference in the training check**: cheap, and it gives the bar for architecture Q3 before PR 7.
