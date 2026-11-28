@@ -25,6 +25,7 @@ ISSUES = (
     "punct_duplicate",        # two entities whose names differ only in case or punctuation
     "flow_id_relabelled",     # `A[Protons]` ... `A[Neutrons]`: the last label wins
     "lost_words",             # words of the code that reach no part of the graph, with nothing dropped
+    "swallowed_line",         # a label with a line break: an unclosed quote swallowed the next line(s)
 )
 
 # --- state -------------------------------------------------------------------------
@@ -179,4 +180,6 @@ def check_row(code: str, diagram_type: str, result: ExtractResult) -> list[str]:
             found.append("punct_duplicate")
         if lost_words(code, diagram_type, result):
             found.append("lost_words")
+        if any("\n" in (x.label or "") for x in [*g.entities, *g.relations]):
+            found.append("swallowed_line")
     return found

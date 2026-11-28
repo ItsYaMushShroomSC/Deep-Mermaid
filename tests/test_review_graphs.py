@@ -125,3 +125,27 @@ def test_import_agent_reviews_checks_ids_and_schema():
     reviews, problems = rv.import_agent_reviews(sample, {"gantt": bad})
     assert [r["error"] for r in reviews] == [None, "missing", "missing"]
     assert any("line 2" in p for p in problems) and any("not in the sample" in p for p in problems)
+
+
+def test_fix_er_label_quotes_only_touches_unbalanced_lines():
+    code = ('erDiagram\n  Customer ||--o{ Booking : "makes\n  Flight ||--o{ Booking: hasBooking"\n'
+            '  A ||--|| B : owns\n  C }o--o{ D : "is part of"')
+    assert rv.fix_er_label_quotes(code).split("\n") == [
+        "erDiagram", '  Customer ||--o{ Booking : "makes"', '  Flight ||--o{ Booking : "hasBooking"',
+        "  A ||--|| B : owns", '  C }o--o{ D : "is part of"']
+
+
+def test_rows_fixed_by_a_rule_are_not_dropped():
+    rs = reviews()
+    labels = {r["id"]: True for r in rs if r["match"] == "major"}
+    fixed = {r["row"] for r in rs if r["id"] == "flowchart:2"}
+    assert "flowchart:2" not in {r["id"] for r in rv.rows_to_drop(rs, labels, fixed)}
+
+
+def test_swallowed_line_check():
+    from deep_mermaid.graph.checks import check_row
+    from deep_mermaid.graph.extract import ExtractResult
+    from deep_mermaid.graph.schema import Entity, Graph, Relation
+    g = Graph("erDiagram", entities=[Entity("entity", "A"), Entity("entity", "B")],
+              relations=[Relation(0, 1, "rel", "makes\n  C ||--o{ B: has")])
+    assert "swallowed_line" in check_row("erDiagram", "erDiagram", ExtractResult(g))

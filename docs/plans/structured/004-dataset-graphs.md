@@ -49,3 +49,9 @@ Store every row's gold graph in the HF dataset, so Part 1, Part 2 and the graph 
 2. **Review model: Sonnet 5.5** (~$2.40 on the sample). It's more reliable at spotting subtle mismatches, so the human check sees fewer false flags.
 3. **`output_renamed` is stored in the dataset**, not computed at load.
 4. **150 rows per type** (1,050 in total), which puts the mismatch rate within about ±4 points around 5%.
+
+## Outcome of Part B (PR 4c, v9, 2026-11-28)
+- **Reviewers:** 7 Claude Haiku 5.5 agents in Claude Code, one per type, instead of the API (to keep it free). **Checker:** one Claude Opus 5.5 agent instead of a person. Both changes were decided 2026-11-28; the report states them.
+- **6 confirmed majors (all train).** Every type is under 5%, so no full review follows. Reviewer precision: 6 of 10 majors, 23 of 25 minors.
+- **The review found a parse problem the rule checks missed:** unclosed ER label quotes swallow the next relation. 113 ER rows had it. A new `swallowed_line` check catches it, and v9 fixes 111 of them (2 dropped).
+- **v9:** 18,037 rows (14,543 / 1,744 / 1,750). Results: [docs/results/description_review.md](../../results/description_review.md).

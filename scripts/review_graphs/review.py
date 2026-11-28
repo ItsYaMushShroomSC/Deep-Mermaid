@@ -23,6 +23,7 @@ import csv
 import json
 import math
 import random
+import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import replace
@@ -285,18 +286,19 @@ def summarize(reviews: list[dict], labels: dict[str, bool]) -> dict:
     return {"types": types, "precision": precision}
 
 
-def format_report(s: dict) -> str:
+def format_report(s: dict, reviewer: str = f"Claude ({MODEL}, effort {EFFORT}, Batch API)",
+                  checker: str = "A person") -> str:
     pct = lambda x: f"{100 * x:.1f}%"
     lines = ["# Description review (structured PR 4c)", "",
-             f"Claude ({MODEL}, effort {EFFORT}) compared the description of {PER_TYPE} sampled rows per type of dataset "
-             "v8 with the diagram Mermaid parsed (`render(graph)`). A person checked every `major` flag and "
+             f"{reviewer} compared the description of {PER_TYPE} sampled rows per type of dataset "
+             f"v8 with the diagram Mermaid parsed (`render(graph)`). {checker} checked every `major` flag and "
              f"{N_MINOR_TO_CHECK} `minor` flags. Plan: [004-dataset-graphs.md](../plans/structured/004-dataset-graphs.md), Part B.", "",
              "| Type | Sampled | Claude: major / minor | Confirmed major | Rate (95% interval) |", "|---|---|---|---|---|"]
     for t, r in s["types"].items():
         lo, hi = r["ci"]
         lines.append(f"| {t} | {r['n']} | {r['major']} / {r['minor']} | {r['confirmed_major']} | "
                      f"{pct(r['rate'])} ({pct(lo)}–{pct(hi)}) |")
-    lines += ["", "**Claude's precision** (share of checked flags a person confirmed):", ""]
+    lines += ["", "**Reviewer precision** (share of checked flags the checker confirmed):", ""]
     for sev, p in s["precision"].items():
         lines.append(f"- `{sev}`: {p['real']} of {p['checked']}" + (f" ({pct(p['precision'])})" if p["precision"] is not None else ""))
     over = [t for t, r in s["types"].items() if r["rate"] > 0.05]
@@ -308,7 +310,7 @@ def format_report(s: dict) -> str:
 def cmd_report(args) -> None:
     reviews = [json.loads(ln) for ln in (args.dir / "reviews.jsonl").read_text(encoding="utf-8").splitlines()]
     labels = read_labels(args.dir / "check_sheet.csv")
-    text = format_report(summarize(reviews, labels))
+    text = format_report(summarize(reviews, labels), args.reviewer, args.checker)
     out = ROOT / "docs" / "results" / "description_review.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
@@ -318,38 +320,102 @@ def cmd_report(args) -> None:
 
 # --------------------------------------------------------------------------- apply
 
-def rows_to_drop(reviews: list[dict], labels: dict[str, bool]) -> list[dict]:
-    """Confirmed `major` rows in train/val. Test rows are never changed."""
-    return [r for r in reviews if r["match"] == "major" and labels.get(r["id"]) and r["split"] in ("train", "val")]
+def fix_er_label_quotes(code: str) -> str:
+    """`A ||--o{ B : "makes` + `C ||--o{ B: has"`: each relation line whose label has an odd number
+    of quotes gets its own quoted label, so no quote spans two lines (the review found 113 such rows)."""
+    out = []
+    for ln in code.split("\n"):
+        m = re.match(r"^(\s*[^:\n]*(?:--|\.\.)[^:\n]*?)\s*:\s*(.*?)\s*$", ln)
+        if m and m.group(2).count('"') % 2 == 1:
+            ln = f'{m.group(1)} : "{m.group(2).replace(chr(34), "").strip()}"'
+        out.append(ln)
+    return "\n".join(out)
 
 
-def cmd_apply(args) -> None:
+def rows_to_drop(reviews: list[dict], labels: dict[str, bool], fixed: set[int] = frozenset()) -> list[dict]:
+    """Confirmed `major` rows in train/val, unless a rule fixed the row. Test rows are never changed."""
+    return [r for r in reviews if r["match"] == "major" and labels.get(r["id"]) and r["split"] in ("train", "val")
+            and r["row"] not in fixed]
+
+
+def fix_swallowed(df) -> tuple[dict[int, str], dict[int, str]]:
+    """Fix every row with a swallowed line. Returns ({row: new code}, {row: why it couldn't be fixed})."""
+    from deep_mermaid.eval.mermaid_validity import validate_mermaid
+    from deep_mermaid.graph import extract_graphs
+    from deep_mermaid.graph.checks import check_row
+    flagged = [i for i, g in enumerate(df["graph"]) if any("\n" in (x.get("label") or "") for k in ("entities", "relations")
+                                                          for x in json.loads(g)[k])]
+    if any(df.at[i, "diagram_type"] != "erDiagram" for i in flagged):
+        sys.exit("swallowed lines outside ER diagrams: add a rule for them first")
+    fixed = {i: fix_er_label_quotes(df.at[i, "output"]) for i in flagged}
+    failed = {}
+    keys = list(fixed)
+    for i, v, r in zip(keys, validate_mermaid([fixed[i] for i in keys]), extract_graphs([fixed[i] for i in keys])):
+        left = check_row(fixed[i], "erDiagram", r) if r.graph is not None else ["no graph"]
+        if not v.valid or left:
+            failed[i] = f"still {left or v.error} after the fix"
+    return {i: c for i, c in fixed.items() if i not in failed}, failed
+
+
+def build_v9(table, df, reviews: list[dict], labels: dict[str, bool]):
+    """v8 -> v9: fix swallowed ER lines, drop confirmed majors (train/val). Returns (table, fixes, drops, flags)."""
     import pyarrow as pa
-    import pyarrow.parquet as pq
-    reviews = [json.loads(ln) for ln in (args.dir / "reviews.jsonl").read_text(encoding="utf-8").splitlines()]
-    labels = read_labels(args.dir / "check_sheet.csv")
-    drop = rows_to_drop(reviews, labels)
-    table, df = load_v8()
-    rows = {r["row"] for r in drop}
-    kept = table.filter(pa.array([i not in rows for i in range(len(df))]))
-    out = args.dir / "v9"
-    out.mkdir(parents=True, exist_ok=True)
-    pq.write_table(kept, out / "train.parquet")
-    if pq.read_table(out / "train.parquet").num_rows != len(df) - len(rows):
-        sys.exit("v9 row count is wrong")
+    sys.path.insert(0, str(ROOT / "scripts" / "fix_data_v8"))
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("add_graphs_build", ROOT / "scripts" / "add_graphs" / "build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+
+    fixed, failed = fix_swallowed(df)
+    graphs, renamed = build.build_columns(list(fixed.values())) if fixed else ([], [])
+    out = df.copy()
+    fixes = []
+    for (i, new), g, rn in zip(fixed.items(), graphs, renamed):
+        fixes.append({"row": i, "split": df.at[i, "split"], "source": df.at[i, "source"], "source_id": df.at[i, "source_id"],
+                      "issues": ["swallowed_line"], "before": df.at[i, "output"], "after": new})
+        if out.at[i, "fix_method"] == "orig":
+            out.at[i, "fix_method"] = "rules"
+        if not isinstance(out.at[i, "original_output"], str) or not out.at[i, "original_output"]:
+            out.at[i, "original_output"] = df.at[i, "output"]
+        out.at[i, "output"], out.at[i, "graph"], out.at[i, "output_renamed"] = new, g, rn
+    drop = {r["row"]: "confirmed major" for r in rows_to_drop(reviews, labels, set(fixed))}
+    drop.update({i: f"swallowed_line: {why}" for i, why in failed.items() if df.at[i, "split"] != "test"})
+    if any(df.at[i, "split"] == "test" for i in failed):
+        sys.exit("a test row's swallowed line can't be fixed: decide by hand")
+    kept = out.drop(index=list(drop)).reset_index(drop=True)
+    new_table = pa.Table.from_pandas(kept, schema=table.schema, preserve_index=False)
+    untouched = [i for i in range(len(df)) if i not in fixed and i not in drop]
+    pos = {i: k for k, i in enumerate(i for i in range(len(df)) if i not in drop)}
+    if not new_table.to_pandas().iloc[[pos[i] for i in untouched]].reset_index(drop=True).equals(
+            df.iloc[untouched].reset_index(drop=True)):
+        sys.exit("rows outside the fixes and drops differ from v8")
+    drops = [{"row": i, "split": df.at[i, "split"], "diagram_type": df.at[i, "diagram_type"], "reason": why,
+              "prompt": df.at[i, "prompt"], "output": df.at[i, "output"]} for i, why in drop.items()]
     flags = []
     for r in reviews:
         if r["match"] in ("minor", "major"):
-            action = "dropped" if r["row"] in rows else ("kept (test)" if r["split"] == "test" and labels.get(r["id"])
-                                                          else "kept")
+            action = ("dropped" if r["row"] in drop else "fixed (swallowed_line)" if r["row"] in fixed
+                      else "kept (test)" if r["split"] == "test" and r["match"] == "major" and labels.get(r["id"]) else "kept")
             flags.append({**r, "checked": r["id"] in labels, "real": labels.get(r["id"]), "action": action})
-    (out / "review_flags.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in flags), encoding="utf-8")
-    print(f"dropping {len(rows)} confirmed major rows (train/val): {dict(Counter((r['diagram_type'], r['split']) for r in drop))}")
-    print(f"v9: {kept.num_rows} rows -> {out}")
-    if not rows:
-        print("Nothing to drop: no v9 is published (plan step 5).")
-        return
+    return new_table, fixes, drops, flags
+
+
+def cmd_apply(args) -> None:
+    import pyarrow.parquet as pq
+    reviews = [json.loads(ln) for ln in (args.dir / "reviews.jsonl").read_text(encoding="utf-8").splitlines()]
+    labels = read_labels(args.dir / "check_sheet.csv")
+    table, df = load_v8()
+    new_table, fixes, drops, flags = build_v9(table, df, reviews, labels)
+    out = args.dir / "v9"
+    out.mkdir(parents=True, exist_ok=True)
+    pq.write_table(new_table, out / "train.parquet")
+    for name, items in (("review_flags.jsonl", flags), ("data_fixes_v9.jsonl", fixes), ("dropped_v9.jsonl", drops)):
+        (out / name).write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in items), encoding="utf-8")
+    print(f"fixed {len(fixes)} rows (swallowed ER lines): {dict(Counter(f['split'] for f in fixes))}")
+    print(f"dropped {len(drops)} rows: " + "; ".join(f"{d['diagram_type']} {d['split']} ({d['reason']})" for d in drops))
+    print(f"v9: {new_table.num_rows} rows {dict(Counter(new_table.column('split').to_pylist()))} -> {out}")
     if args.upload:
+        import hashlib
         from huggingface_hub import HfApi
         api = HfApi()
         head = api.dataset_info(REPO).sha
@@ -357,9 +423,13 @@ def cmd_apply(args) -> None:
         if lfs(head) != lfs(BASE_REVISION):
             sys.exit(f"train.parquet changed after v8 (head {head}); rebuild from the new data instead")
         sha = api.upload_folder(repo_id=REPO, repo_type="dataset", folder_path=str(out), parent_commit=head,
-                                allow_patterns=["train.parquet", "review_flags.jsonl"],
-                                commit_message=f"v9: drop {len(rows)} train/val rows whose diagram doesn't match its "
-                                               "description (confirmed by a person after a Claude review)").oid
+                                allow_patterns=["train.parquet", "review_flags.jsonl", "data_fixes_v9.jsonl", "dropped_v9.jsonl"],
+                                commit_message=f"v9: fix {len(fixes)} ER diagrams whose unclosed label quote swallowed the "
+                                               f"next relation; drop {len(drops)} train rows whose diagram doesn't match "
+                                               "its description (description review, structured PR 4c)").oid
+        if api.get_paths_info(REPO, ["train.parquet"], repo_type="dataset", revision=sha)[0].lfs.sha256 != \
+                hashlib.sha256((out / "train.parquet").read_bytes()).hexdigest():
+            sys.exit("uploaded file differs from the local build")
         api.create_tag(REPO, repo_type="dataset", tag="v9", revision=sha)
         print(f"published {REPO} @ {sha} (tag v9)")
 
@@ -376,7 +446,9 @@ def main() -> None:
     sub.add_parser("chunks")
     sub.add_parser("import")
     sub.add_parser("sheet")
-    sub.add_parser("report")
+    report = sub.add_parser("report")
+    report.add_argument("--reviewer", default=f"Claude ({MODEL}, effort {EFFORT}, Batch API)", help="who made the flags")
+    report.add_argument("--checker", default="A person", help="who checked them")
     apply = sub.add_parser("apply")
     apply.add_argument("--upload", action="store_true", help="publish v9 to HF")
     args = ap.parse_args()
