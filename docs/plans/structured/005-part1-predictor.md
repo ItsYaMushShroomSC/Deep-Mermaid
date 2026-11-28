@@ -107,9 +107,9 @@ No other repairs, for example a message with two senders. They pass through to t
 - Balanced sampling across types (only if rare types lag, architecture §4c)
 - Repairing invalid predicted graphs
 
-## Open questions for review
-1. **Two code PRs (5a, 5b) or one?** Recommended: **two**. 1,400 lines is above our usual ~1,000–1,200, and 5a can be reviewed and tested on its own.
-2. **A graph slot** (one extra query) for graph-level attrs and text such as gantt titles. Recommended: **yes**. The alternative, pooled H, has no vector for the label decoder to start from.
-3. **Make the training loop model-agnostic** rather than copying it for Part 1. Recommended: **make it model-agnostic**, so fixes reach both models. Part 2 (PR 6) will need the same.
-4. **Label decoder on the last layer only**, while the other losses run on every layer. Recommended: **yes**, for cost. We can revisit if labels lag.
-5. **Pick `best/` by val loss** (as in the baseline) rather than by graph exact match. Recommended: **val loss**. It's cheap, and it's computed every 500 steps on all of val.
+## Decisions (2026-11-28)
+1. **Two code PRs, 5a and 5b.** 1,400 lines is above our usual ~1,000–1,200, and 5a can be reviewed and tested on its own.
+2. **A graph slot** (one extra query) for graph-level attrs and text such as gantt titles. Pooled H, the alternative, has no vector for the label decoder to start from.
+3. **The training loop becomes model-agnostic**, instead of being copied for Part 1. Fixes then reach both models, and Part 2 (PR 6) will need the same.
+4. **The label decoder runs on the last layer only**, while the other losses run on every layer. This saves compute. We can revisit if labels lag.
+5. **`best/` is picked by val loss**, as in the baseline, not by graph exact match. Val loss is cheap and is computed every 500 steps on all of val.
