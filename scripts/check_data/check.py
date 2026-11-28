@@ -5,7 +5,9 @@
     python scripts/check_data/check.py --parquet data/mermaid-v8/train.parquet
 
 Prints rows per issue, type and split, and writes every hit (row, issue, lines involved,
-lost words) to <out>/issues.jsonl. Run it on every new dataset version.
+lost words) to <out>/issues.jsonl. Also reports `over_caps`: rows whose graph breaks a
+Part 1 cap (deep_mermaid/graph/caps.py), which Part 1 refuses to train on. Run it on
+every new dataset version.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from deep_mermaid.graph import extract_graphs  # noqa: E402
+from deep_mermaid.graph.caps import over_caps  # noqa: E402
 from deep_mermaid.graph.checks import ISSUES, check_row, lost_words  # noqa: E402
 
 REPO = "Deep-Mermaid-SCJ/MermaidDatasetFixed"
@@ -47,6 +50,11 @@ def main() -> None:
 
     codes, types = df["output"].tolist(), df["diagram_type"].tolist()
     results = extract_graphs(codes)
+    from transformers import AutoTokenizer
+
+    from deep_mermaid.config import ModelConfig
+    tok = AutoTokenizer.from_pretrained(ModelConfig().encoder_name)
+    n_tokens = lambda s: len(tok(s, add_special_tokens=False)["input_ids"])  # noqa: E731
     hits = []
     for i, (c, t, r) in enumerate(zip(codes, types, results)):
         if r.graph is None:
@@ -56,6 +64,9 @@ def main() -> None:
             detail = lost_words(c, t, r) if issue == "lost_words" else None
             hits.append({"row": i, "type": t, "split": df.at[i, "split"], "issue": issue, "detail": detail,
                          "code": c})
+        if caps := over_caps(r.graph, n_tokens):
+            hits.append({"row": i, "type": t, "split": df.at[i, "split"], "issue": "over_caps", "detail": caps,
+                         "code": c})
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -64,7 +75,7 @@ def main() -> None:
     print(f"{len(df)} rows; {len({h['row'] for h in hits})} with an issue. "
           f"(Accepted limit, not an issue: {dup} rows with two edges between the same pair.)")
     counts = Counter((h["issue"], h["type"], h["split"]) for h in hits)
-    for issue in (*ISSUES, "no_graph"):
+    for issue in (*ISSUES, "over_caps", "no_graph"):
         rows = {k[1:]: v for k, v in counts.items() if k[0] == issue}
         if rows:
             print(f"  {issue:22s} {sum(rows.values()):5d}  {dict(sorted(rows.items()))}")

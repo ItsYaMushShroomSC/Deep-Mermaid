@@ -32,7 +32,7 @@ def test_baseline_yaml_loads():
     ]
     assert cfg.data.instruct_prefix.endswith("\nQuery:")
     assert cfg.data.split_seed == 0
-    assert ds.revision == "47dd93ef8bffe1a4cd0216a8420f74e8c42c4607"  # tag v9
+    assert ds.revision == "b46b187aef7e91f78573c97b6b40bc9ce0d3abbb"  # tag v10
     assert ds.split_field == "split"
     assert cfg.train.lr == pytest.approx(3e-4) and isinstance(cfg.train.lr, float)
     assert cfg.train.betas == (0.9, 0.98)
