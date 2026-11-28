@@ -43,6 +43,9 @@ class DatasetSpec:
     # Column holding each row's frozen split ("train"/"val"/"test"). When set, rows are
     # assigned by this column and split_ratios/split_seed are not used for this dataset.
     split_field: Optional[str] = None
+    # Structure-aware model (v7+): columns copied into Example["graph"] / Example["code_renamed"].
+    graph_field: Optional[str] = None
+    renamed_code_field: Optional[str] = None
 
 
 @dataclass

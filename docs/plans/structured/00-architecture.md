@@ -108,7 +108,7 @@ Graph:    diagram_type, attrs (e.g. direction, title), entities, relations
   3. the ID renaming of references and of every model's outputs before BLEU/chrF (§8)
 - So `<n3>` in the serialized graph is always `n3` in the code.
 
-**Storage (decided): the gold graphs live in the HF dataset**, as a new `graph` column in `Deep-Mermaid-SCJ/MermaidDatasetFixed`. Everyone loads the same graphs and nobody re-runs extraction. Added in **PR 4 (Dataset v2)**, on top of the full dataset from PR 1 (§4c):
+**Storage (decided): the gold graphs live in the HF dataset**, as a new `graph` column in `Deep-Mermaid-SCJ/MermaidDatasetFixed`. Everyone loads the same graphs and nobody re-runs extraction. Added in **PR 4a as v7** (plan [004](004-dataset-graphs.md)), together with `output_renamed`, the renamed target code (§6). Load them with `data.datasets[].graph_field: graph` and `renamed_code_field: output_renamed`. Original plan:
 1. `scripts/add_graphs/build.py` loads the pinned PR 1 dataset, runs the extractor, and adds the `graph` column for all 7 types.
 2. It writes the result **locally** (`data/mermaid-with-graphs/`: parquet, plus a CSV for browsing in a spreadsheet).
 3. We review it locally (round-trip report, spot checks, §4a review) until it's good.

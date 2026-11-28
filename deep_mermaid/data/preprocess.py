@@ -70,8 +70,9 @@ def build_examples(
     for row in rows:
         if not checked:  # fail fast on a misnamed column instead of dropping every row
             fields = [("text_field", spec.text_field), ("code_field", spec.code_field)]
-            if spec.type_field:
-                fields.append(("type_field", spec.type_field))
+            for name in ("type_field", "graph_field", "renamed_code_field"):
+                if getattr(spec, name):
+                    fields.append((name, getattr(spec, name)))
             for name, col in fields:
                 if col not in row:
                     raise KeyError(f"{spec.name}: {name} {col!r} not found; columns are {sorted(row)}")
@@ -88,8 +89,13 @@ def build_examples(
             dtype = str(row.get(spec.type_field) or "").strip() or infer_diagram_type(code)
         else:
             dtype = infer_diagram_type(code)
-        out.append(Example(id=example_id(spec.name, text, code), text=text, code=code,
-                           diagram_type=dtype, source=spec.name))
+        ex = Example(id=example_id(spec.name, text, code), text=text, code=code,
+                     diagram_type=dtype, source=spec.name)
+        if spec.graph_field:
+            ex["graph"] = row[spec.graph_field]
+        if spec.renamed_code_field:
+            ex["code_renamed"] = normalize_code(row[spec.renamed_code_field] or "", strip_init_directives)
+        out.append(ex)
     _record(drops, "build", reasons)
     return out
 

@@ -15,12 +15,12 @@ pytest                 # run the test suite
 ```
 
 ### Dataset access
-We train on [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed) (tag `v6`, pinned in `configs/baseline.yaml`): 18,050 text-to-Mermaid pairs for 7 diagram types, in which every diagram parses with Mermaid 12.3.0. It is a cleaned copy of `Celiadraw/text-to-mermaid` plus real rows from four more public datasets for the non-flowchart types. It stores each diagram's type in `diagram_type` and a train/val/test assignment in `split` (14,556 / 1,744 / 1,750). The split is group-aware: near-duplicate prompts or diagrams always share a split, so no test row has a near-copy in train. The repo is **private**, so to load it:
+We train on [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/datasets/Deep-Mermaid-SCJ/MermaidDatasetFixed) (tag `v7`, pinned in `configs/baseline.yaml`): 18,050 text-to-Mermaid pairs for 7 diagram types, in which every diagram parses with Mermaid 12.3.0. It is a cleaned copy of `Celiadraw/text-to-mermaid` plus real rows from four more public datasets for the non-flowchart types. It stores each diagram's type in `diagram_type` and a train/val/test assignment in `split` (14,556 / 1,744 / 1,750). For the structure-aware model it also stores each row's gold graph (`graph`) and the code with IDs renamed to `n0, n1, …` (`output_renamed`). The split is group-aware: near-duplicate prompts or diagrams always share a split, so no test row has a near-copy in train. The repo is **private**, so to load it:
 1. Join the `Deep-Mermaid-SCJ` organization on Hugging Face.
 2. Create a **Read** token at huggingface.co/settings/tokens.
 3. Run `hf auth login` (in the venv) and paste the token there. Don't paste it anywhere else.
 
-How it was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/) (the cleaned Celiadraw rows) and [scripts/expand_dataset/](scripts/expand_dataset/) (the added sources, frozen split and prompt rewrites). v5 fixed 45 diagrams ([scripts/fix_graph_issues/](scripts/fix_graph_issues/)) and v6 dropped 44 rows over the structure-aware model's size caps ([scripts/apply_caps/](scripts/apply_caps/)).
+How it was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/) (the cleaned Celiadraw rows) and [scripts/expand_dataset/](scripts/expand_dataset/) (the added sources, frozen split and prompt rewrites). v5 fixed 45 diagrams ([scripts/fix_graph_issues/](scripts/fix_graph_issues/)) v6 dropped 44 rows over the structure-aware model's size caps ([scripts/apply_caps/](scripts/apply_caps/)), and v7 added the graph columns ([scripts/add_graphs/](scripts/add_graphs/)).
 
 ### Evaluation tools
 The Mermaid syntax validator needs Node ≥ 22.12:
