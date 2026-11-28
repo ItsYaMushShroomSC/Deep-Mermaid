@@ -114,3 +114,14 @@ def test_read_labels_requires_yes_or_no(tmp_path):
         csv.writer(f).writerow(["c"] + [""] * (len(rv.SHEET_COLUMNS) - 1))
     with pytest.raises(SystemExit):
         rv.read_labels(path)
+
+
+def test_import_agent_reviews_checks_ids_and_schema():
+    sample = [{"id": f"v8:{i}", "row": i, "diagram_type": "gantt", "split": "train"} for i in range(3)]
+    ok = lambda i, m="yes": json.dumps({"id": f"v8:{i}", "issues": [], "match": m})
+    reviews, problems = rv.import_agent_reviews(sample, {"gantt": [ok(0), ok(1, "major"), ok(2, "minor")]})
+    assert problems == [] and [r["match"] for r in reviews] == ["yes", "major", "minor"]
+    bad = [ok(0), json.dumps({"id": "v8:1", "issues": [], "match": "maybe"}), ok(9)]
+    reviews, problems = rv.import_agent_reviews(sample, {"gantt": bad})
+    assert [r["error"] for r in reviews] == [None, "missing", "missing"]
+    assert any("line 2" in p for p in problems) and any("not in the sample" in p for p in problems)

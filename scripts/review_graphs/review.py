@@ -5,7 +5,9 @@ the diagram as Mermaid parsed it, and flags mismatches as `minor` or `major`. A 
 checks the flags, and confirmed `major` rows in train/val are dropped (v9). Test is never changed.
 
     python scripts/review_graphs/review.py sample                 # 150 rows per type -> sample.jsonl
-    python scripts/review_graphs/review.py run [--dry-run 10]     # Claude reviews -> reviews.jsonl
+    python scripts/review_graphs/review.py run [--dry-run 10]     # Claude reviews (API) -> reviews.jsonl
+    python scripts/review_graphs/review.py chunks                 #   or: one file per type for Claude Code agents
+    python scripts/review_graphs/review.py import                 #   ... and check their answers -> reviews.jsonl
     python scripts/review_graphs/review.py sheet                  # flags to check -> check_sheet.csv
     #   ... a person fills `real` (yes/no) in check_sheet.csv ...
     python scripts/review_graphs/review.py report                 # -> docs/results/description_review.md
@@ -142,6 +144,70 @@ def cmd_run(args) -> None:
     name = "reviews_dry_run.jsonl" if args.dry_run else "reviews.jsonl"
     (args.dir / name).write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines), encoding="utf-8")
     print(f"{dict(Counter(x['match'] or x['error'] for x in lines))} -> {args.dir / name}")
+
+
+# --------------------------------------------------------------------------- agents (no API)
+# The review can also be done by Claude Code agents, one per type, each reading chunks/<type>.jsonl and
+# writing agent_out/<type>.jsonl with the same rubric (SYSTEM_PROMPT) and schema. `import` checks them.
+
+def cmd_chunks(args) -> None:
+    sample = [json.loads(ln) for ln in (args.dir / "sample.jsonl").read_text(encoding="utf-8").splitlines()]
+    (args.dir / "chunks").mkdir(exist_ok=True)
+    by = defaultdict(list)
+    for x in sample:
+        by[x["diagram_type"]].append({"id": x["id"], "diagram_type": x["diagram_type"], "description": x["text"],
+                                      "diagram": x["diagram"]})
+    for t, rows in by.items():
+        (args.dir / "chunks" / f"{t}.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+                                                       encoding="utf-8")
+    print(f"{len(by)} files in {args.dir / 'chunks'}; each agent writes agent_out/<type>.jsonl, one line per row:")
+    print('  {"id": ..., "issues": [{"kind": "missing|extra|wrong", "what": ...}], "match": "yes|minor|major"}')
+
+
+def import_agent_reviews(sample: list[dict], answers: dict[str, list[str]]) -> tuple[list[dict], list[str]]:
+    """Check agent answers ({type: lines}) against the sample and the schema. Returns (reviews, problems)."""
+    want = defaultdict(list)
+    for x in sample:
+        want[x["diagram_type"]].append(x)
+    reviews, problems = [], []
+    for t, rows in sorted(want.items()):
+        lines = [ln for ln in answers.get(t, []) if ln.strip()]
+        got = {}
+        for k, ln in enumerate(lines):
+            try:
+                obj = json.loads(ln)
+                rid = obj.pop("id")
+                got[rid] = ReviewResult.model_validate(obj)
+            except Exception as e:  # noqa: BLE001 -- any malformed line is reported, not fatal
+                problems.append(f"{t} line {k + 1}: {type(e).__name__}: {str(e)[:80]}")
+        for x in rows:
+            res = got.get(x["id"])
+            if res is None:
+                problems.append(f"{t}: no valid answer for {x['id']}")
+            reviews.append({**{k: x[k] for k in ("id", "row", "diagram_type", "split")},
+                            "match": res.match if res else None,
+                            "issues": [i.model_dump() for i in res.issues] if res else None,
+                            "error": None if res else "missing"})
+        extra = set(got) - {x["id"] for x in rows}
+        if extra:
+            problems.append(f"{t}: {len(extra)} answers for ids not in the sample")
+    return reviews, problems
+
+
+def cmd_import(args) -> None:
+    sample = [json.loads(ln) for ln in (args.dir / "sample.jsonl").read_text(encoding="utf-8").splitlines()]
+    answers = {p.stem: p.read_text(encoding="utf-8").splitlines() for p in sorted((args.dir / "agent_out").glob("*.jsonl"))}
+    reviews, problems = import_agent_reviews(sample, answers)
+    for p in problems[:20]:
+        print("  problem:", p)
+    (args.dir / "reviews.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reviews),
+                                           encoding="utf-8")
+    counts = Counter((x["diagram_type"], x["match"] or "missing") for x in reviews)
+    for t in sorted({x["diagram_type"] for x in reviews}):
+        print(f"  {t:16s}", {m: counts[(t, m)] for m in ("yes", "minor", "major", "missing") if counts[(t, m)]})
+    print(f"{len(reviews)} reviews, {len(problems)} problems -> {args.dir / 'reviews.jsonl'}")
+    if problems:
+        sys.exit("fix or re-run the agents for the rows above before `sheet`")
 
 
 # --------------------------------------------------------------------------- sheet
@@ -307,13 +373,15 @@ def main() -> None:
     run.add_argument("--dry-run", type=int, default=0, help="review N rows synchronously instead of the batch")
     run.add_argument("--max-usd", type=float, default=5.0, help="projected cost above this needs --yes")
     run.add_argument("--yes", action="store_true")
+    sub.add_parser("chunks")
+    sub.add_parser("import")
     sub.add_parser("sheet")
     sub.add_parser("report")
     apply = sub.add_parser("apply")
     apply.add_argument("--upload", action="store_true", help="publish v9 to HF")
     args = ap.parse_args()
     args.dir.mkdir(parents=True, exist_ok=True)
-    {"sample": cmd_sample, "run": cmd_run, "sheet": cmd_sheet, "report": cmd_report, "apply": cmd_apply}[args.cmd](args)
+    {"sample": cmd_sample, "run": cmd_run, "chunks": cmd_chunks, "import": cmd_import, "sheet": cmd_sheet, "report": cmd_report, "apply": cmd_apply}[args.cmd](args)
 
 
 if __name__ == "__main__":
