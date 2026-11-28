@@ -16,7 +16,7 @@ data:
       text_field: prompt
       code_field: output
       type_field: diagram_type                        # stored label; null -> infer from code
-      revision: 3de5c9c76ec5b4b01b8a2b20833ad89ff137226c  # pinned HF dataset commit (tag v4)
+      revision: 9f59c6a1efc6edc368eaf1591a63d7b46cf52b83  # pinned HF dataset commit (tag v5 = v4 + 45 code fixes, scripts/fix_graph_issues/)
   split_ratios: [0.8, 0.1, 0.1]
   split_seed: 0                                       # separate from top-level seed: test set stays fixed
   max_src_len: 128

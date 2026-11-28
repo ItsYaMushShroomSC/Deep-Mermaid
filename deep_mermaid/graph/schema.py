@@ -69,8 +69,13 @@ def normalize_label(s: str) -> str:
     return _WS.sub(" ", s).strip()
 
 
+def _norm_attrs(attrs: dict) -> dict:
+    """String attrs (free text such as class members) compared like labels."""
+    return {k: normalize_label(v) if isinstance(v, str) else v for k, v in attrs.items()}
+
+
 def _attrs_key(attrs: dict) -> str:
-    return json.dumps(attrs, sort_keys=True, ensure_ascii=False)
+    return json.dumps(_norm_attrs(attrs), sort_keys=True, ensure_ascii=False)
 
 
 def graphs_equal(a: Graph, b: Graph) -> tuple[bool, str | None]:
@@ -82,7 +87,7 @@ def graphs_equal(a: Graph, b: Graph) -> tuple[bool, str | None]:
 
     if a.diagram_type != b.diagram_type:
         return False, f"diagram_type: {a.diagram_type!r} != {b.diagram_type!r}"
-    if a.attrs != b.attrs:
+    if _norm_attrs(a.attrs) != _norm_attrs(b.attrs):
         return False, f"graph attrs: {a.attrs} != {b.attrs}"
     if len(a.entities) != len(b.entities):
         return False, f"entity count: {len(a.entities)} != {len(b.entities)}"
@@ -92,7 +97,7 @@ def graphs_equal(a: Graph, b: Graph) -> tuple[bool, str | None]:
             return False, f"entity {i} kind: {x.kind!r} != {y.kind!r}"
         if normalize_label(x.label) != normalize_label(y.label):
             return False, f"entity {i} label: {x.label!r} != {y.label!r}"
-        if x.attrs != y.attrs:
+        if _norm_attrs(x.attrs) != _norm_attrs(y.attrs):
             return False, f"entity {i} attrs: {x.attrs} != {y.attrs}"
 
     def rels(g: Graph) -> list[tuple]:

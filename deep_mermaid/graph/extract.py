@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from deep_mermaid.eval.mermaid_validity import DEFAULT_VALIDATOR_DIR, ValidatorError, check_validator
 from deep_mermaid.graph.schema import Entity, Graph, Relation
 
-SUPPORTED_TYPES = ("flowchart", "stateDiagram", "mindmap")
+SUPPORTED_TYPES = ("flowchart", "stateDiagram", "mindmap", "sequenceDiagram", "classDiagram", "erDiagram", "gantt")
 
 
 @dataclass
@@ -64,8 +64,31 @@ _RULES: dict[str, list[tuple[str, re.Pattern]]] = {
         ("icon", re.compile(r"^\s*::icon\(.*\)\s*$")),
         ("class", re.compile(r"^\s*:::.*$")),
     ],
+    "sequenceDiagram": [
+        ("note", re.compile(r"^\s*note\s+(left\s+of|right\s+of|over)\s.*$", re.IGNORECASE)),
+        ("activation", re.compile(r"^\s*(activate|deactivate)\s+\S+\s*;?\s*$")),
+    ],
+    "classDiagram": [
+        ("note", re.compile(r"^\s*note\s.*$")),
+        ("classDef", re.compile(r"^\s*classDef\s.*$")),
+        ("style", re.compile(r"^\s*style\s+\S+\s+[\w-]+\s*:.*$")),
+        ("cssClass", re.compile(r"^\s*cssClass\s.*$")),
+        ("click", re.compile(r"^\s*(click|callback|link)\s+\S+.*$")),
+    ],
+    "erDiagram": [
+        ("classDef", re.compile(r"^\s*classDef\s.*$")),
+        ("class", re.compile(r"^\s*class\s+[\w,\s-]+\s+[\w-]+\s*;?\s*$")),
+        ("style", re.compile(r"^\s*style\s+\S+\s+[\w-]+\s*:.*$")),
+    ],
+    "gantt": [
+        ("gantt_display", re.compile(r"^\s*(axisFormat|tickInterval|todayMarker|weekday|includes|"
+                                     r"inclusiveEndDates|topAxis|displayMode)\b.*$")),
+        ("click", re.compile(r"^\s*click\s+\S+.*$")),
+    ],
 }
 _COMMENT = re.compile(r"^\s*%%.*$")
+# `A->>+B` / `B-->>-A`: activation suffixes, only before the message text.
+_SEQ_ACTIVATION = re.compile(r"(<<-{1,2}>>|-{1,2}(?:>>|>|x|\)))\s*[+-]")
 _CLASS_SHORTHAND = re.compile(r":::[\w-]+")
 _NOTE_START = re.compile(r"^\s*note\s+(left|right)\s+of\s+[^:\n]+$")
 _NOTE_END = re.compile(r"^\s*end\s+note\s*$")
@@ -97,9 +120,14 @@ def strip_styling(code: str, diagram_type: str) -> tuple[str, dict[str, int]]:
         if hit:
             counts[hit] += 1
             continue
-        if diagram_type in ("flowchart", "stateDiagram"):
+        if diagram_type in ("flowchart", "stateDiagram", "classDiagram", "erDiagram"):
             line, k = _CLASS_SHORTHAND.subn("", line)
             counts["class"] += k
+        if diagram_type == "sequenceDiagram":
+            head, sep, text = line.partition(":")
+            head, k = _SEQ_ACTIVATION.subn(lambda m: m.group(1), head)
+            counts["activation"] += k
+            line = head + sep + text
         counts["markdown_label"] += len(_MARKDOWN.findall(line))
         out.append(line)
     return "\n".join(out), {k: v for k, v in counts.items() if v}
@@ -282,7 +310,239 @@ def from_raw_mindmap(raw: dict) -> tuple[Graph, Counter]:
     return Graph("mindmap", {}, entities, b.relations), b.dropped
 
 
-FROM_RAW = {"flowchart": from_raw_flowchart, "stateDiagram": from_raw_state, "mindmap": from_raw_mindmap}
+# --- sequence -------------------------------------------------------------------
+
+# Mermaid's sequenceDb LINETYPE codes.
+SEQ_ARROWS = {0: "solid", 1: "dotted", 3: "solid_cross", 4: "dotted_cross", 5: "solid_open", 6: "dotted_open",
+              24: "solid_async", 25: "dotted_async", 33: "solid_both", 34: "dotted_both"}
+SEQ_BLOCKS = {10: "loop", 12: "alt", 15: "opt", 19: "par", 22: "rect", 27: "critical", 30: "break", 32: "par_over"}
+SEQ_SECTIONS = {13: "else", 20: "and", 28: "option"}  # later sections of alt / par / critical
+SEQ_ENDS = {11, 14, 16, 21, 23, 29, 31}
+SEQ_SKIPPED = {2, 17, 18}  # notes, activations: counted by strip_styling
+
+
+def from_raw_sequence(raw: dict) -> tuple[Graph, Counter]:
+    b = _Builder()
+    entities: list[Entity] = []
+    index: dict[str, int] = {}
+    for a in raw["actors"]:
+        index[a["name"]] = len(entities)
+        kind = "actor" if a.get("type") == "actor" else "participant"
+        entities.append(Entity(kind, decode_label(a.get("description") or a["name"]), {}, a["name"]))
+    for i in range(1, len(entities)):  # left-to-right column order (plan 003, decision 4)
+        b.add(i - 1, i, "order")
+
+    stack: list[int] = []  # open blocks and sections
+    prev_msg: int | None = None
+    autonumber = False
+
+    def new(kind: str, label: str, attrs: dict) -> int:
+        i = len(entities)
+        entities.append(Entity(kind, decode_label(label), attrs, f"{kind}{i}"))
+        if stack:
+            b.add(stack[-1], i, "contains")
+        return i
+
+    for m in raw["messages"]:
+        t = m["type"]
+        if t in SEQ_ARROWS:
+            i = new("message", m.get("message") or "", {"arrow": SEQ_ARROWS[t]})
+            src, dst = index.get(m.get("from")), index.get(m.get("to"))
+            if src is None or dst is None:
+                b.dropped["unknown_participant"] += 1
+            elif src == dst:
+                b.add(i, src, "self")  # one relation: from and to the same participant would collide
+            else:
+                b.add(i, src, "from")
+                b.add(i, dst, "to")
+            if prev_msg is not None:
+                b.add(prev_msg, i, "next")
+            prev_msg = i
+        elif t in SEQ_BLOCKS:
+            stack.append(new("block", m.get("message") or "", {"block_type": SEQ_BLOCKS[t]}))
+        elif t in SEQ_SECTIONS:
+            if stack and entities[stack[-1]].attrs["block_type"] in SEQ_SECTIONS.values():
+                stack.pop()  # the previous section of the same block ends here
+            stack.append(new("block", m.get("message") or "", {"block_type": SEQ_SECTIONS[t]}))
+        elif t in SEQ_ENDS:
+            if stack and entities[stack[-1]].attrs["block_type"] in SEQ_SECTIONS.values():
+                stack.pop()
+            if stack:
+                stack.pop()
+        elif t == 26:
+            autonumber = True
+        elif t not in SEQ_SKIPPED:
+            b.dropped[f"line_type_{t}"] += 1
+    if raw.get("boxes"):
+        b.dropped["box"] += 1
+    if raw.get("created") or raw.get("destroyed"):
+        b.dropped["create_destroy"] += 1
+    return Graph("sequenceDiagram", {"autonumber": autonumber}, entities, b.relations), b.dropped
+
+
+# --- class ----------------------------------------------------------------------
+
+CLASS_MARKERS = {0: "aggregation", 1: "extension", 2: "composition", 3: "arrow", 4: "lollipop"}
+CLASS_KINDS = {  # (marker at tgt, dotted line) -> relation kind
+    ("extension", False): "inheritance", ("extension", True): "realization",
+    ("composition", False): "composition", ("composition", True): "composition",
+    ("aggregation", False): "aggregation", ("aggregation", True): "aggregation",
+    ("arrow", False): "association", ("arrow", True): "dependency",
+    ("lollipop", False): "lollipop", ("lollipop", True): "lollipop",
+    (None, False): "link", (None, True): "dashed_link",
+}
+
+
+def _member_line(m: dict) -> str:
+    return f"{m['visibility']}{m['id']}{m['classifier']}"
+
+
+def _method_line(m: dict) -> str:
+    ret = f" {m['returnType']}" if m.get("returnType") else ""
+    return f"{m['visibility']}{m['id']}({m['parameters']}){m['classifier']}{ret}"
+
+
+def from_raw_class(raw: dict) -> tuple[Graph, Counter]:
+    b = _Builder()
+    entities: list[Entity] = []
+    index: dict[str, int] = {}
+    for c in raw["classes"]:
+        index[c["id"]] = len(entities)
+        anns = c.get("annotations") or []
+        if len(anns) > 1:
+            b.dropped["extra_annotation"] += 1
+        if c.get("type"):
+            b.dropped["generic"] += 1
+        members = "\n".join([_member_line(m) for m in c["members"]] + [_method_line(m) for m in c["methods"]])
+        entities.append(Entity("class", decode_label(c.get("label") or c["id"]),
+                               {"annotation": anns[0] if anns else "none", "members": members}, c["id"]))
+    for r in raw["relations"]:
+        if r["id1"] not in index or r["id2"] not in index:
+            b.dropped["unknown_endpoint"] += 1
+            continue
+        m1 = CLASS_MARKERS.get(r["type1"]) if r["type1"] != "none" else None
+        m2 = CLASS_MARKERS.get(r["type2"]) if r["type2"] != "none" else None
+        t1 = "" if r["title1"] == "none" else r["title1"]
+        t2 = "" if r["title2"] == "none" else r["title2"]
+        # Normalize direction (plan 003, decision 8): tgt is the end with the marker.
+        if m1 and not m2:
+            src, tgt, marker, cs, ct = r["id2"], r["id1"], m1, t2, t1
+        else:
+            if m1 and m2:
+                b.dropped["two_ended"] += 1
+            src, tgt, marker, cs, ct = r["id1"], r["id2"], m2, t1, t2
+        kind = CLASS_KINDS[(marker, r["lineType"] == 1)]
+        b.add(index[src], index[tgt], kind, decode_label(r.get("title") or ""),
+              {"card_src": cs or "none", "card_tgt": ct or "none"})
+    if raw.get("namespaces"):
+        b.dropped["namespace"] += 1
+    return Graph("classDiagram", {"direction": raw.get("direction") or "TB"}, entities, b.relations), b.dropped
+
+
+# --- ER ---------------------------------------------------------------------------
+
+ER_CARDS = {"ONLY_ONE": "only_one", "ZERO_OR_ONE": "zero_or_one", "ZERO_OR_MORE": "zero_or_more",
+            "ONE_OR_MORE": "one_or_more"}
+
+
+def _er_attribute_line(a: dict) -> str:
+    parts = [a["type"], a["name"], ",".join(a.get("keys") or []), f'"{a["comment"]}"' if a.get("comment") else ""]
+    return " ".join(p for p in parts if p)
+
+
+def from_raw_er(raw: dict) -> tuple[Graph, Counter]:
+    b = _Builder()
+    entities: list[Entity] = []
+    index: dict[str, int] = {}
+    for e in raw["entities"]:
+        index[e["id"]] = len(entities)
+        if e.get("alias"):
+            b.dropped["alias"] += 1
+        attrs = "\n".join(_er_attribute_line(a) for a in e["attributes"])
+        entities.append(Entity("entity", decode_label(e["name"]), {"attributes": attrs}, e["name"]))
+    for r in raw["relationships"]:
+        if r["a"] not in index or r["b"] not in index:
+            b.dropped["unknown_endpoint"] += 1
+            continue
+        card = lambda c: ER_CARDS.get(c, (c or "none").lower())  # noqa: E731
+        # Mermaid's cardA is the symbol next to entity B, and cardB the one next to A.
+        b.add(index[r["a"]], index[r["b"]], "relationship", decode_label(r.get("role") or ""),
+              {"card_src": card(r["cardB"]), "card_tgt": card(r["cardA"]),
+               "identifying": r.get("relType") == "IDENTIFYING"})
+    return Graph("erDiagram", {"direction": raw.get("direction") or "TB"}, entities, b.relations), b.dropped
+
+
+# --- gantt ------------------------------------------------------------------------
+
+GANTT_TAGS = ("done", "active", "crit", "milestone")
+_GANTT_ALL_TAGS = set(GANTT_TAGS) | {"vert"}
+
+
+def split_task_data(data: str) -> dict:
+    """Split a gantt task's data (`:done, t1, after a b, 3d`) the way Mermaid reads it:
+    leading tags, then 1 item = end, 2 = start + end, 3 = id + start + end."""
+    items = [x.strip() for x in (data or "").lstrip(":").split(",")]
+    items = [x for x in items if x] or []
+    tags = []
+    while items and items[0] in _GANTT_ALL_TAGS:
+        tags.append(items.pop(0))
+    tid = start = end = None
+    if len(items) >= 3:
+        tid, start, end = items[0], items[1], ", ".join(items[2:])
+    elif len(items) == 2:
+        start, end = items
+    elif len(items) == 1:
+        end = items[0]
+    after = start.split()[1:] if start and (start == "after" or start.startswith("after ")) else []
+    return {"tags": tags, "id": tid, "start": None if after else start, "end": end, "after": after}
+
+
+def from_raw_gantt(raw: dict) -> tuple[Graph, Counter]:
+    b = _Builder()
+    entities: list[Entity] = []
+    by_id: dict[str, int] = {}
+    pending_after: list[tuple[int, list[str]]] = []
+    section: int | None = None
+    section_name: str | None = None
+    prev: int | None = None
+    for t in raw["tasks"]:
+        if t.get("section") != section_name:
+            section_name = t.get("section")
+            section = None
+            if section_name is not None:
+                section = len(entities)
+                entities.append(Entity("section", decode_label(section_name), {}, f"section{section}"))
+        d = split_task_data(t.get("data", ""))
+        if "vert" in d["tags"]:
+            b.dropped["vert"] += 1
+        timing = ", ".join(x for x in (d["start"], d["end"]) if x)
+        attrs = {"timing": timing, **{tag: tag in d["tags"] for tag in GANTT_TAGS}}
+        i = len(entities)
+        entities.append(Entity("task", decode_label((t.get("descr") or "").strip()), attrs, d["id"]))
+        if d["id"]:
+            by_id[d["id"]] = i
+        if section is not None:
+            b.add(section, i, "contains")
+        if prev is not None:
+            b.add(prev, i, "next")
+        prev = i
+        if d["after"]:
+            pending_after.append((i, d["after"], d["end"]))
+    for i, refs, end in pending_after:  # task -> its prerequisite (never the same pair as `next`)
+        known = [ref for ref in refs if ref in by_id]
+        b.dropped["unknown_after"] += len(refs) - len(known)
+        if not known:  # `after a2` with no task a2: keep it as plain timing text, so the task keeps a start
+            entities[i].attrs["timing"] = ", ".join(x for x in ("after " + " ".join(refs), end) if x)
+        for ref in known:
+            b.add(i, by_id[ref], "after")
+    attrs = {"title": decode_label(raw.get("title") or ""), "dateFormat": raw.get("dateFormat") or "",
+             "excludes": ", ".join(raw.get("excludes") or [])}
+    return Graph("gantt", attrs, entities, b.relations), b.dropped
+
+
+FROM_RAW = {"flowchart": from_raw_flowchart, "stateDiagram": from_raw_state, "mindmap": from_raw_mindmap,
+            "sequenceDiagram": from_raw_sequence, "classDiagram": from_raw_class, "erDiagram": from_raw_er,
+            "gantt": from_raw_gantt}
 
 
 # --- Node plumbing ------------------------------------------------------------

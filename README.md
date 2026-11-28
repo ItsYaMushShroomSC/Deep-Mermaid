@@ -108,7 +108,7 @@ _To be filled in from the GPU-trained baseline:_ `python scripts/evaluate.py --c
 Test loss / perplexity: _tbd_ · Checkpoint: _tbd_ (W&B run, step, val loss)
 
 ## Graph tools (structure-aware model)
-Code ↔ typed graph for flowchart, state and mindmap diagrams, using Mermaid's own parser ([plan](docs/plans/structured/002-graph-tooling-a.md)). They need the same Node setup as the validator.
+Code ↔ typed graph for all 7 diagram types, using Mermaid's own parser (plans: [flowchart, state, mindmap](docs/plans/structured/002-graph-tooling-a.md); [sequence, class, ER, gantt](docs/plans/structured/003-graph-tooling-b.md)). They need the same Node setup as the validator.
 
 ```python
 from deep_mermaid.graph import extract_graphs, render, canonicalize_ids

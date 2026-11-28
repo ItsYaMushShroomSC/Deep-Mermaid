@@ -233,7 +233,209 @@ def render_mindmap(g: Graph) -> str:
     return "\n".join(lines)
 
 
-RENDERERS = {"flowchart": render_flowchart, "stateDiagram": render_state, "mindmap": render_mindmap}
+# --- sequence ---------------------------------------------------------------------
+
+SEQ_ARROWS = {"solid": "->>", "dotted": "-->>", "solid_cross": "-x", "dotted_cross": "--x", "solid_open": "->",
+              "dotted_open": "-->", "solid_async": "-)", "dotted_async": "--)", "solid_both": "<<->>",
+              "dotted_both": "<<-->>"}
+SEQ_SECTIONS = ("else", "and", "option")
+_PLAIN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Names that read as sequence keywords must be written as aliases (`participant n3 as Participant`).
+_SEQ_KEYWORDS = {"participant", "actor", "loop", "alt", "else", "opt", "par", "and", "critical", "option",
+                 "break", "rect", "end", "note", "over", "box", "autonumber", "activate", "deactivate",
+                 "title", "create", "destroy", "links", "link", "properties", "details", "as"}
+
+
+def _chain_order(g: Graph, kind: str, members: list[int]) -> list[int]:
+    """Follow `kind` relations (next/order) from the member with no predecessor."""
+    nxt = {r.src: r.tgt for r in g.relations if r.kind == kind}
+    has_prev = {r.tgt for r in g.relations if r.kind == kind}
+    out, seen = [], set()
+    for start in [i for i in members if i not in has_prev] + members:  # leftovers keep canonical order
+        i = start
+        while i is not None and i not in seen and i in members:
+            out.append(i)
+            seen.add(i)
+            i = nxt.get(i)
+    return out
+
+
+def render_sequence(g: Graph) -> str:
+    n = len(g.entities)
+    parts = [i for i in range(n) if g.entities[i].kind in ("participant", "actor")]
+    msgs = [i for i in range(n) if g.entities[i].kind == "message"]
+    parent = {r.tgt: r.src for r in g.relations if r.kind == "contains"}
+    ends: dict[int, dict[str, int]] = {}
+    for r in g.relations:
+        if r.kind in ("from", "to", "self"):
+            ends.setdefault(r.src, {})[r.kind] = r.tgt
+
+    names: dict[int, str] = {}
+    used: set[str] = set()
+    lines = ["sequenceDiagram"]
+    if g.attrs.get("autonumber"):
+        lines.append(f"{INDENT}autonumber")
+    for i in _chain_order(g, "order", parts):
+        e = g.entities[i]
+        word = "actor" if e.kind == "actor" else "participant"
+        if (_PLAIN_NAME.match(e.label or "") and e.label not in used and not re.fullmatch(r"n\d+", e.label)
+                and e.label.lower() not in _SEQ_KEYWORDS):
+            names[i] = e.label
+            lines.append(f"{INDENT}{word} {e.label}")
+        else:
+            names[i] = f"n{i}"
+            lines.append(f"{INDENT}{word} n{i} as {e.label}")
+        used.add(names[i])
+
+    def blocks_of(i: int) -> list[int]:  # enclosing blocks, outermost first
+        out = []
+        while i in parent:
+            i = parent[i]
+            out.append(i)
+        return out[::-1]
+
+    def is_section(i: int) -> bool:
+        return g.entities[i].attrs.get("block_type") in SEQ_SECTIONS
+
+    open_: list[int] = []
+
+    def depth() -> int:
+        return 1 + sum(1 for b in open_ if not is_section(b))
+
+    def close() -> None:
+        b = open_.pop()
+        if not is_section(b):
+            lines.append(INDENT * depth() + "end")
+
+    for m in _chain_order(g, "next", msgs):
+        want = blocks_of(m)
+        while open_ and (len(open_) > len(want) or open_[-1] != want[len(open_) - 1]):
+            close()
+        for b in want[len(open_):]:
+            e = g.entities[b]
+            pad = INDENT * (depth() - (1 if is_section(b) else 0))
+            kw = e.attrs.get("block_type", "rect")
+            lines.append(f"{pad}{kw} {e.label}".rstrip())
+            open_.append(b)
+        e = ends.get(m, {})
+        src = e.get("self", e.get("from"))
+        tgt = e.get("self", e.get("to"))
+        if src is None or tgt is None:
+            continue
+        arrow = SEQ_ARROWS.get(g.entities[m].attrs.get("arrow"), "->>")
+        lines.append(f"{INDENT * depth()}{names[src]}{arrow}{names[tgt]}: {g.entities[m].label}".rstrip())
+    while open_:
+        close()
+    return "\n".join(lines)
+
+
+# --- class ----------------------------------------------------------------------
+
+CLASS_ARROWS = {"inheritance": "--|>", "realization": "..|>", "composition": "--*", "aggregation": "--o",
+                "association": "-->", "dependency": "..>", "link": "--", "dashed_link": "..", "lollipop": "--()"}
+
+
+def render_class(g: Graph) -> str:
+    lines = ["classDiagram"]
+    if g.attrs.get("direction", "TB") != "TB":
+        lines.append(f"{INDENT}direction {g.attrs['direction']}")
+    for e in g.entities:
+        ann = e.attrs.get("annotation", "none")
+        members = [x for x in (e.attrs.get("members") or "").split("\n") if x.strip()]
+        if (ann and ann not in ("none", "other")) or members:
+            lines.append(f"{INDENT}class {e.label} {{")
+            if ann and ann not in ("none", "other"):
+                lines.append(f"{INDENT * 2}<<{ann}>>")
+            lines += [f"{INDENT * 2}{x}" for x in members]
+            lines.append(f"{INDENT}}}")
+        else:
+            lines.append(f"{INDENT}class {e.label}")
+    for r in g.relations:
+        cs, ct = r.attrs.get("card_src", "none"), r.attrs.get("card_tgt", "none")
+        a = g.entities[r.src].label + (f' "{cs}"' if cs not in ("none", "other", "") else "")
+        b = (f'"{ct}" ' if ct not in ("none", "other", "") else "") + g.entities[r.tgt].label
+        label = f" : {r.label}" if r.label else ""
+        lines.append(f"{INDENT}{a} {CLASS_ARROWS.get(r.kind, '--')} {b}{label}")
+    return "\n".join(lines)
+
+
+# --- ER -------------------------------------------------------------------------
+
+ER_LEFT = {"only_one": "||", "zero_or_one": "|o", "zero_or_more": "}o", "one_or_more": "}|"}
+ER_RIGHT = {"only_one": "||", "zero_or_one": "o|", "zero_or_more": "o{", "one_or_more": "|{"}
+_ER_PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_ER_KEYWORDS = {"class", "classdef", "style", "direction", "erdiagram", "acctitle", "accdescr", "title"}
+
+
+def _er_name(name: str) -> str:
+    """Quote entity names that aren't plain words or read as ER keywords (`"CLASS"`)."""
+    return name if _ER_PLAIN.match(name) and name.lower() not in _ER_KEYWORDS else _q(name)
+
+
+def render_er(g: Graph) -> str:
+    lines = ["erDiagram"]
+    if g.attrs.get("direction", "TB") != "TB":
+        lines.append(f"{INDENT}direction {g.attrs['direction']}")
+    linked = {x for r in g.relations for x in (r.src, r.tgt)}
+    for i, e in enumerate(g.entities):
+        attrs = [x for x in (e.attrs.get("attributes") or "").split("\n") if x.strip()]
+        if attrs:
+            lines.append(f"{INDENT}{_er_name(e.label)} {{")
+            lines += [f"{INDENT * 2}{x}" for x in attrs]
+            lines.append(f"{INDENT}}}")
+        elif i not in linked:
+            lines.append(f"{INDENT}{_er_name(e.label)}")
+    for r in g.relations:
+        line = "--" if r.attrs.get("identifying", True) else ".."
+        rel = ER_LEFT.get(r.attrs.get("card_src"), "||") + line + ER_RIGHT.get(r.attrs.get("card_tgt"), "o{")
+        a, b = _er_name(g.entities[r.src].label), _er_name(g.entities[r.tgt].label)
+        lines.append(f"{INDENT}{a} {rel} {b} : {_q(r.label)}")
+    return "\n".join(lines)
+
+
+# --- gantt ------------------------------------------------------------------------
+
+GANTT_TAGS = ("done", "active", "crit", "milestone")
+
+
+def render_gantt(g: Graph) -> str:
+    n = len(g.entities)
+    lines = ["gantt"]
+    for key in ("title", "dateFormat", "excludes"):
+        if g.attrs.get(key) and g.attrs[key] != "other":
+            lines.append(f"{INDENT}{key} {g.attrs[key]}")
+    section_of = {r.tgt: r.src for r in g.relations if r.kind == "contains"}
+    after: dict[int, list[int]] = {}
+    for r in g.relations:
+        if r.kind == "after":
+            after.setdefault(r.src, []).append(r.tgt)
+    referenced = {t for ts in after.values() for t in ts}
+    tasks = [i for i in range(n) if g.entities[i].kind == "task"]
+    current = None
+    for i in _chain_order(g, "next", tasks):
+        sec = section_of.get(i)
+        if sec is not None and sec != current:
+            lines.append(f"{INDENT}section {g.entities[sec].label}")
+            current = sec
+        e = g.entities[i]
+        timing = [x.strip() for x in (e.attrs.get("timing") or "").split(",") if x.strip()]
+        parts = [t for t in GANTT_TAGS if e.attrs.get(t) is True]
+        if i in after:
+            body = [f"after {' '.join(f'n{j}' for j in sorted(after[i]))}"] + timing[-1:]
+        else:
+            body = timing
+        # Mermaid reads 3+ items as id, start, end: write an ID when the task is referenced
+        # (needs start + end), or when there are more than 2 items (else the first becomes the ID).
+        if (i in referenced and len(body) == 2) or len(body) > 2:
+            parts.append(f"n{i}")
+        parts += body
+        lines.append(f"{INDENT}{e.label} :{', '.join(parts)}")
+    return "\n".join(lines)
+
+
+RENDERERS = {"flowchart": render_flowchart, "stateDiagram": render_state, "mindmap": render_mindmap,
+             "sequenceDiagram": render_sequence, "classDiagram": render_class, "erDiagram": render_er,
+             "gantt": render_gantt}
 
 
 def render(g: Graph) -> str:

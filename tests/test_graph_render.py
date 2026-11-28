@@ -44,6 +44,35 @@ STATES = [
     "stateDiagram-v2\n  state a {\n    [*] --> P\n    P --> Q\n  }\n  state b {\n    Q --> R\n  }\n"
     "  state c {\n    R --> [*]\n  }\n  R --> D\n  D <<choice>>\n  D --> [*]",
 ]
+SEQUENCES = [
+    "sequenceDiagram\n  participant A as Alice\n  actor B\n  A->>B: solid\n  B-->>A: dotted\n  A->B: open\n"
+    "  A-->B: dotted open\n  A-xB: cross\n  A--xB: dotted cross\n  A-)B: async\n  A--)B: dotted async\n"
+    "  A<<->>B: both\n  A<<-->>B: both dotted\n  A->>A: self",
+    "sequenceDiagram\n  autonumber\n  A->>B: start\n  loop every minute\n    B-->>A: ping\n    alt ok\n      A->>B: yes\n"
+    "    else bad\n      A->>B: no\n    else worse\n      A->>B: abort\n    end\n  end\n  par one\n    A->>B: p1\n"
+    "  and two\n    B->>A: p2\n  end\n  critical c\n    A->>B: c1\n  option fallback\n    A->>B: c2\n  end\n"
+    "  opt maybe\n    A->>B: o\n  end\n  break stop\n    A->>B: b\n  end\n  rect rgb(200, 200, 255)\n    A->>B: r\n  end",
+    # labels that read as keywords must be written as aliases
+    "sequenceDiagram\n  participant P as Participant\n  participant L as Loop\n  P->>L: keyword names",
+]
+CLASSES = [
+    "classDiagram\n  class Animal {\n    <<interface>>\n    +String name\n    -int age$\n    +eat(food) void\n"
+    "    +sleep()*\n    #List~int~ ids\n  }\n  Animal <|-- Dog\n  Cat --|> Animal\n  Dog \"1\" --> \"*\" Leg : has\n"
+    "  Dog ..> Food\n  Dog *-- Tail\n  Owner o-- Dog\n  Dog -- Collar\n  Dog .. Toy\n  Shape ..|> Drawable\n  Node --> Node : next",
+    "classDiagram\n  direction LR\n  class Empty\n  A <-- B\n  C --* D\n  E --o F",
+]
+ERS = [
+    'erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER }|..|{ ITEM : "contains many"\n  CUSTOMER |o--|| ADDRESS : ""\n'
+    '  EMPLOYEE }o--|| EMPLOYEE : "reports to"\n  CUSTOMER {\n    string name PK "the name"\n    int id PK,FK\n  }\n  LONELY',
+    'erDiagram\n  STUDENT ||--o{ "CLASS" : enrolls\n  "CLASS" ||--o{ ASSIGNMENT : has',
+]
+GANTTS = [
+    "gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  excludes weekends\n  Kickoff :milestone, k1, 2024-01-01, 0d\n"
+    "  section A\n  Task one :done, t1, 2024-01-01, 3d\n  Task two :after t1, 2d\n  section B\n"
+    "  Task three :crit, t3, after t1 k1, 1w\n  Task four :active, after t3, 2d",
+    "gantt\n  section Lights\n  Green :active, 0, 30\n  Yellow :active, 30, 35",  # getTasks() throws on this
+    "gantt\n  section Sales\n  Electronics : 20, 15, 30, 25, 35\n  Broken :b1, after missing, 2d\n  Next :after b1, 1d",
+]
 MINDMAPS = [
     "mindmap\n  root((Topic))\n    A[Branch]\n      a1\n      a2\n    B(Round)\n      b1))Bang((\n"
     "    C)Cloud(\n      c1{{Hex}}",
@@ -53,7 +82,7 @@ MINDMAPS = [
 
 @needs_node
 def test_render_is_valid_and_round_trips():
-    codes = FLOWCHARTS + STATES + MINDMAPS  # one batch: each Node call costs a few seconds
+    codes = FLOWCHARTS + STATES + MINDMAPS + SEQUENCES + CLASSES + ERS + GANTTS  # one batch: Node calls cost seconds
     first = extract_graphs(codes)
     assert all(r.graph is not None for r in first), [(c, r.error) for c, r in zip(codes, first) if r.graph is None]
     outs = [render(r.graph) for r in first]
