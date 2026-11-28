@@ -1,7 +1,9 @@
-"""Train the baseline (docs/plans/05-train.md) or Part 1 (docs/plans/structured/005-part1-predictor.md).
+"""Train the baseline (docs/plans/05-train.md), Part 1 (docs/plans/structured/005-part1-predictor.md)
+or Part 2 (docs/plans/structured/006-renderer.md).
 
     python scripts/train.py --config configs/baseline.yaml [overrides...]
     python scripts/train.py --config configs/part1.yaml  # model.arch=part1: the structural predictor
+    python scripts/train.py --config configs/part2.yaml  # model.arch=part2: the renderer
     python scripts/train.py --overfit 32                 # end-to-end sanity check
     python scripts/train.py --resume outputs/baseline/<run>
     python scripts/train.py --upload-only outputs/baseline/<run>   # upload best/ to its W&B run
@@ -100,7 +102,7 @@ def main() -> None:
     cfg, run_dir, overfit = resolve_run(args)
 
     from deep_mermaid.data import build_datasets, load_tokenizer
-    from deep_mermaid.modeling import build_model, build_part1
+    from deep_mermaid.modeling import build_model, build_part1, build_part2
     from deep_mermaid.training import train
     from deep_mermaid.training.tasks import load_head_vocab, make_task
 
@@ -110,11 +112,13 @@ def main() -> None:
         sub = overfit_subset(datasets["train"], overfit, cfg.seed)
         datasets = {"train": sub, "val": sub}
     hv = None
-    if cfg.model.arch == "part1" and args.resume:  # the vocab the run was trained with, not the repo's
+    if cfg.model.arch in ("part1", "part2") and args.resume:  # the vocab the run was trained with, not the repo's
         hv = load_head_vocab(run_dir / "last")
         if hv is None:
             raise SystemExit(f"--resume: {run_dir / 'last'} has no graph_vocab.yaml")
-    model = build_part1(cfg, tokenizer, hv) if cfg.model.arch == "part1" else build_model(cfg, tokenizer)
+    builders = {"part1": build_part1, "part2": build_part2}
+    model = (builders[cfg.model.arch](cfg, tokenizer, hv) if cfg.model.arch in builders
+             else build_model(cfg, tokenizer))
     task = make_task(cfg, tokenizer, hv)
     n_train = model.num_parameters(trainable_only=True)
     logging.info("run dir %s | trainable params %.1fM | train %d / val %d", run_dir, n_train / 1e6,
@@ -124,7 +128,7 @@ def main() -> None:
                    overfit=bool(overfit), task=task)
     logging.info("done: best val loss %.4f at step %s -> %s", result.best_val_loss, result.best_step, result.best_dir)
 
-    if overfit:  # pass criteria: 05-train.md decision 10 (baseline), plan 005 step 10 (Part 1)
+    if overfit:  # pass criteria: 05-train.md decision 10 (baseline, Part 2), plan 005 step 10 (Part 1)
         ok, msg = task.overfit_verdict(result)
         print(f"\nOVERFIT {'PASS' if ok else 'FAIL'}: {msg}")
         sys.exit(0 if ok else 1)

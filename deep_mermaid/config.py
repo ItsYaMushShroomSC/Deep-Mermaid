@@ -72,7 +72,7 @@ class ModelConfig:
     dropout: float = 0.1
     max_tgt_positions: int = 512
     tie_embeddings: bool = True
-    arch: Literal["baseline", "part1"] = "baseline"  # part1: structural predictor (structured PR 5)
+    arch: Literal["baseline", "part1", "part2"] = "baseline"  # part1: structural predictor; part2: renderer
 
 
 @dataclass
@@ -179,6 +179,20 @@ class Part1Config:
 
 
 @dataclass
+class Part2Config:
+    """Renderer: gold graph -> code (docs/plans/structured/006-renderer.md). Unused by the other models.
+
+    The decoder is the baseline's (model.d_model, n_layers, ...); the graph encoder shares its width.
+    """
+
+    enc_layers: int = 3  # graph encoder depth
+    max_graph_len: int = 1024  # input positions (decision 2); longer graphs are dropped from training
+    max_slots: int = 60  # entity slots <n0>..<n59>, as many as Part 1 has
+    vocab_path: str = "deep_mermaid/graph/vocab.yaml"
+    temperature: float = 0.0  # decoding default (decision 3): greedy
+
+
+@dataclass
 class Config:
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
@@ -187,6 +201,7 @@ class Config:
     eval: EvalConfig = field(default_factory=EvalConfig)
     wandb: WandbConfig = field(default_factory=WandbConfig)
     part1: Part1Config = field(default_factory=Part1Config)
+    part2: Part2Config = field(default_factory=Part2Config)
     seed: int = 42
     output_dir: str = "outputs/baseline"
 

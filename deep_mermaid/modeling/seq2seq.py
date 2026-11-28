@@ -14,6 +14,7 @@ from deep_mermaid.contracts import IGNORE_INDEX, Batch
 from deep_mermaid.data.dataset import SpecialTokens, special_tokens
 from deep_mermaid.modeling.decoder import MermaidDecoder
 from deep_mermaid.modeling.encoder import FrozenQwenEncoder
+from deep_mermaid.modeling.generation import decode, pick
 
 
 @dataclass
@@ -68,50 +69,13 @@ class MermaidSeq2Seq(nn.Module):
         was_training = self.training
         self.eval()
         try:
-            memory = self.encode(src_ids, src_mask)
-            B, device = src_ids.shape[0], src_ids.device
-            sp = self.specials
-            seq = torch.full((B, 1), sp.bos_id, dtype=torch.long, device=device)
-            done = torch.zeros(B, dtype=torch.bool, device=device)
-            if use_cache:
-                memory_kv = self.decoder.precompute_memory_kv(memory)
-                cache = self.decoder.empty_cache()
-            for pos in range(min(max_new_tokens, self.decoder.max_positions)):
-                if use_cache:
-                    hidden = self.decoder.step(seq[:, -1], pos, memory_kv, src_mask, cache)
-                else:
-                    hidden = self.decoder(seq, memory, src_mask)[:, -1]
-                logits = self.decoder.logits(hidden).float()
-                nxt = self._pick(logits, temperature, top_p, generator)
-                nxt = torch.where(done, torch.full_like(nxt, sp.pad_id), nxt)
-                seq = torch.cat([seq, nxt[:, None]], dim=1)
-                done |= nxt == sp.eos_id
-                if bool(done.all()):
-                    break
+            return decode(self.decoder, self.encode(src_ids, src_mask), src_mask, self.specials,
+                          temperature=temperature, top_p=top_p, max_new_tokens=max_new_tokens,
+                          generator=generator, use_cache=use_cache)
         finally:
             self.train(was_training)
 
-        out = []
-        for row in seq[:, 1:].tolist():
-            out.append(row[: row.index(sp.eos_id)] if sp.eos_id in row else row)
-        return out
-
-    @staticmethod
-    def _pick(logits: torch.Tensor, temperature: float, top_p: Optional[float],
-              generator: Optional[torch.Generator]) -> torch.Tensor:
-        if temperature <= 0:
-            return logits.argmax(dim=-1)
-        probs = torch.softmax(logits / temperature, dim=-1)
-        if top_p is not None and top_p < 1.0:
-            sorted_p, idx = probs.sort(dim=-1, descending=True)
-            # Drop tokens once the mass *before* them already exceeds top_p
-            # (always keeps the most likely token).
-            drop = (sorted_p.cumsum(dim=-1) - sorted_p) > top_p
-            sorted_p = sorted_p.masked_fill(drop, 0.0)
-            probs = torch.zeros_like(probs).scatter(-1, idx, sorted_p)
-        if generator is not None and generator.device != probs.device:
-            return torch.multinomial(probs.cpu(), 1, generator=generator).squeeze(-1).to(probs.device)
-        return torch.multinomial(probs, 1, generator=generator).squeeze(-1)
+    _pick = staticmethod(pick)
 
     # ----------------------------------------------------------- checkpoints
 
