@@ -18,12 +18,18 @@ import torch
 IGNORE_INDEX = -100
 
 
-class Example(TypedDict):
+class _ExampleRequired(TypedDict):
     id: str  # stable sha1(source, text, code)[:12]; see deep_mermaid.data.preprocess.example_id
     text: str
     code: str
     diagram_type: str  # canonical type, e.g. "flowchart", "sequenceDiagram", "other:usecase"
     source: str  # HF dataset name
+
+
+class Example(_ExampleRequired, total=False):
+    # Structure-aware model only, set when the dataset spec names the columns (v7+):
+    graph: str  # gold graph JSON, canonical entity order (Graph.from_json)
+    code_renamed: str  # target code with IDs renamed to n0, n1, ... (architecture §6)
 
 
 @dataclass

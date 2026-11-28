@@ -140,3 +140,46 @@ def test_split_field_rejects_cross_split_duplicate():
         return rows
     with pytest.raises(ValueError, match="in both"):
         load_examples(cfg_with(**{"data.datasets.0.split_field": "split"}).data, dup)
+
+
+# --- graph columns (structured PR 4a) ---
+
+def graph_rows(spec, hf_split):
+    rows = frozen_rows(spec, hf_split)
+    for r in rows:
+        r["graph"] = '{"diagram_type": "flowchart"}'
+        r["output_renamed"] = "```mermaid\r\n" + r["output"].replace("A", "n0") + "  \r\n```"
+    return rows
+
+
+GRAPH_CFG = {"data.datasets.0.split_field": "split", "data.datasets.0.graph_field": "graph",
+             "data.datasets.0.renamed_code_field": "output_renamed"}
+
+
+def test_graph_fields_copied_and_renamed_code_normalized():
+    splits, _ = load_examples(cfg_with(**GRAPH_CFG).data, graph_rows)
+    exs = [ex for v in splits.values() for ex in v]
+    assert exs and all(ex["graph"] == '{"diagram_type": "flowchart"}' for ex in exs)
+    for ex in exs:
+        assert ex["code_renamed"] == ex["code"].replace("A", "n0")  # fence, \r and trailing spaces gone
+
+
+def test_graph_fields_absent_unless_configured():
+    splits, _ = load_examples(cfg_with(**{"data.datasets.0.split_field": "split"}).data, graph_rows)
+    assert all("graph" not in ex and "code_renamed" not in ex for v in splits.values() for ex in v)
+
+
+def test_missing_graph_column_fails_fast():
+    with pytest.raises(KeyError, match="graph_field"):
+        load_examples(cfg_with(**GRAPH_CFG).data, frozen_rows)
+
+
+def test_empty_graph_or_renamed_code_is_dropped_and_counted():
+    def sparse(spec, hf_split):
+        rows = graph_rows(spec, hf_split)
+        rows[2]["graph"] = None
+        rows[3]["output_renamed"] = "  \n"
+        return rows
+    splits, drops = load_examples(cfg_with(**GRAPH_CFG).data, sparse)
+    assert drops["build/empty_graph"] == 1 and drops["build/empty_code_renamed"] == 1
+    assert all(ex["graph"] and ex["code_renamed"] for v in splits.values() for ex in v)
