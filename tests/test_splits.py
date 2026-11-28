@@ -172,3 +172,14 @@ def test_graph_fields_absent_unless_configured():
 def test_missing_graph_column_fails_fast():
     with pytest.raises(KeyError, match="graph_field"):
         load_examples(cfg_with(**GRAPH_CFG).data, frozen_rows)
+
+
+def test_empty_graph_or_renamed_code_is_dropped_and_counted():
+    def sparse(spec, hf_split):
+        rows = graph_rows(spec, hf_split)
+        rows[2]["graph"] = None
+        rows[3]["output_renamed"] = "  \n"
+        return rows
+    splits, drops = load_examples(cfg_with(**GRAPH_CFG).data, sparse)
+    assert drops["build/empty_graph"] == 1 and drops["build/empty_code_renamed"] == 1
+    assert all(ex["graph"] and ex["code_renamed"] for v in splits.values() for ex in v)

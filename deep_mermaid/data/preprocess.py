@@ -92,9 +92,16 @@ def build_examples(
         ex = Example(id=example_id(spec.name, text, code), text=text, code=code,
                      diagram_type=dtype, source=spec.name)
         if spec.graph_field:
+            if not row.get(spec.graph_field):
+                reasons["empty_graph"] += 1
+                continue
             ex["graph"] = row[spec.graph_field]
         if spec.renamed_code_field:
-            ex["code_renamed"] = normalize_code(row[spec.renamed_code_field] or "", strip_init_directives)
+            renamed = normalize_code(row.get(spec.renamed_code_field) or "", strip_init_directives)
+            if not renamed:
+                reasons["empty_code_renamed"] += 1
+                continue
+            ex["code_renamed"] = renamed
         out.append(ex)
     _record(drops, "build", reasons)
     return out

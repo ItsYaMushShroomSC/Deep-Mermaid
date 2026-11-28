@@ -29,6 +29,13 @@ BASE_REVISION = "aa3162fbc3745422787f6782331e675f8dd83b20"  # tag v6
 NEW_COLUMNS = ("graph", "output_renamed")
 
 
+def _without_ids(g: Graph) -> dict:
+    d = g.to_dict()
+    for e in d["entities"]:
+        e["id"] = None
+    return d
+
+
 def build_columns(codes: list[str]) -> tuple[list[str], list[str]]:
     """(graph JSON, renamed code) per code. Exits unless every check passes."""
     first = extract_graphs(codes)
@@ -56,6 +63,12 @@ def build_columns(codes: list[str]) -> tuple[list[str], list[str]]:
               if r.graph is None or not graphs_equal(canonicalize(r.graph), g)[0]]
     if differ:
         sys.exit(f"{len(differ)} renamed diagrams extract to a different graph (e.g. row {differ[0]})")
+    # n{i} must be entity i of the stored graph: the renamed code's canonical graph has to match the
+    # stored one position by position (graphs_equal ignores order), and canonicalize_ids already
+    # checked that each n{k} sits at position k of that graph.
+    shifted = [i for i, (r, g) in enumerate(zip(again, graphs)) if _without_ids(canonicalize(r.graph)) != _without_ids(g)]
+    if shifted:
+        sys.exit(f"{len(shifted)} renamed diagrams put entities in a different order (e.g. row {shifted[0]})")
     return [g.to_json() for g in graphs], new_codes
 
 
@@ -94,6 +107,8 @@ def main() -> None:
     if args.verify:
         from huggingface_hub import HfApi
         tags = {t.name: t.target_commit for t in HfApi().list_repo_refs(REPO, repo_type="dataset").tags}
+        if "v7" not in tags:
+            sys.exit(f"{REPO} has no v7 tag (not published yet, or no access)")
         pub = pq.read_table(hf_hub_download(REPO, "train.parquet", repo_type="dataset", revision=tags["v7"]))
         if not pub.equals(new):
             sys.exit("rebuild differs from the published v7")
@@ -104,7 +119,11 @@ def main() -> None:
         api = HfApi()
         # Commits after v6 may only touch other files (e.g. the card): train.parquet must still be v6's.
         head = api.dataset_info(REPO).sha
-        lfs = lambda rev: api.get_paths_info(REPO, ["train.parquet"], repo_type="dataset", revision=rev)[0].lfs.sha256
+        def lfs(rev: str) -> str:
+            info = api.get_paths_info(REPO, ["train.parquet"], repo_type="dataset", revision=rev)[0]
+            if info.lfs is None:
+                sys.exit(f"train.parquet at {rev} is not an LFS file; can't compare it")
+            return info.lfs.sha256
         if lfs(head) != lfs(BASE_REVISION):
             sys.exit(f"train.parquet changed after v6 (head {head}); rebuild from the new data instead")
         import hashlib

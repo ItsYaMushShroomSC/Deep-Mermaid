@@ -20,7 +20,7 @@ We train on [`Deep-Mermaid-SCJ/MermaidDatasetFixed`](https://huggingface.co/data
 2. Create a **Read** token at huggingface.co/settings/tokens.
 3. Run `hf auth login` (in the venv) and paste the token there. Don't paste it anywhere else.
 
-How it was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/) (the cleaned Celiadraw rows) and [scripts/expand_dataset/](scripts/expand_dataset/) (the added sources, frozen split and prompt rewrites). v5 fixed 45 diagrams ([scripts/fix_graph_issues/](scripts/fix_graph_issues/)) v6 dropped 44 rows over the structure-aware model's size caps ([scripts/apply_caps/](scripts/apply_caps/)), and v7 added the graph columns ([scripts/add_graphs/](scripts/add_graphs/)).
+How it was made, and how to rebuild and verify it: [scripts/clean_dataset/](scripts/clean_dataset/) (the cleaned Celiadraw rows) and [scripts/expand_dataset/](scripts/expand_dataset/) (the added sources, frozen split and prompt rewrites). v5 fixed 45 diagrams ([scripts/fix_graph_issues/](scripts/fix_graph_issues/)), v6 dropped 44 rows over the structure-aware model's size caps ([scripts/apply_caps/](scripts/apply_caps/)), and v7 added the graph columns ([scripts/add_graphs/](scripts/add_graphs/)).
 
 ### Evaluation tools
 The Mermaid syntax validator needs Node ≥ 22.12:
