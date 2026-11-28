@@ -52,8 +52,9 @@ Found by spot checks and by scanning all rows.
 - The description review (PR 4c)
 - Re-running the baseline. v8 changes the code of ~200 rows, 1 of them in test.
 
+## Decisions (2026-11-28)
+1. **Duplicate edges between the same pair are kept** (~150 rows), as an accepted, counted limit. Allowing several relations per pair would change Part 1's pair head, and the loss is one label per extra edge.
+
 ## Open questions for review
-1. **Duplicate edges between the same pair** (the known limit, ~150 rows): keep them as an accepted, counted limit, or drop those rows?
-   - **Recommendation:** keep. Changing the schema to allow several relations per pair would affect Part 1's pair head, and the loss is one label per extra edge.
-2. **Fix test rows too, or only train/val?** Only 1 test row is affected (`Class X`).
+1. **Fix test rows too, or only train/val?** Only 1 test row is affected (`Class X`).
    - **Recommendation:** fix it, as v5 did. The fix makes the gold graph correct, and the baseline is retrained on new data anyway.
