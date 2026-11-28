@@ -41,8 +41,6 @@ The caps themselves don't change. Dropping is better than cutting because a cut 
 - The `graph` column and the description↔graph review (PR 4)
 - Re-running the baseline on v6 (done when the baseline is retrained on the new data)
 
-## Open questions for review
-1. **Entity cap: 48 or 60?** At 48, 20 mindmaps are dropped (entity counts 49–77). At 60, only 2 are, but Part 1 loses its 12 spare query slots unless N goes up to ~72.
-   - **Recommendation:** keep 48 (decided 2026-11-24). Losing 20 of 1,106 mindmaps is about 2%, all from train.
-2. **Drop over-cap rows from test too?** Only 2 test rows are affected (sequence, long labels).
-   - **Recommendation:** yes, drop them everywhere. Keeping them would test inputs Part 1 can't represent, and it's 2 of 1,752 test rows.
+## Decisions (2026-11-27)
+1. **Entity cap stays at 48.** The 20 mindmaps with 49–77 entities are dropped (all train, about 2% of mindmaps). Part 1 keeps N = 60 with 12 spare query slots.
+2. **Over-cap rows are dropped from every split, test included.** That removes 2 sequence test rows (long labels), leaving 1,750 test rows. Keeping them would test inputs Part 1 can't represent.
