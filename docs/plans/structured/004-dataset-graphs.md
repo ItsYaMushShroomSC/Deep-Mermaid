@@ -21,11 +21,14 @@ Store every row's gold graph in the HF dataset, so Part 1, Part 2 and the graph 
 5. **Loader:** `Example` gains optional `graph` and `code_renamed` fields, read when `data.datasets[].graph_field` / `renamed_code_field` are set. The baseline config doesn't set them, so the baseline is unaffected.
 
 ## Part B: description ↔ code review on a sample (§4a)
+> **Updated 2026-11-28 ([004b-data-checks.md](004b-data-checks.md)):** this is now **PR 4c**, run after PR 4b's rule fixes (v8), and it publishes **v9**. Claude sees `render(graph)` instead of the raw code (step 2).
+
 **Decided (2026-11-27): review a subsample, not every row.** The goal is to measure how often a description and its code disagree, per type, and to remove the bad rows we find. Cleaning the whole dataset is not a goal.
 
 1. **Sample:** 150 rows per type (1,050 in total), stratified by split in proportion to its size, with a fixed seed. Gantt has only 78 val/test rows, so every split keeps at least 10 rows per type.
-2. **Claude review** (`scripts/review_graphs/`): for each sampled row, Claude sees the **description and the code** and **flags** mismatches with a reason and a severity. It never rewrites code, which would bias the data toward Claude's style.
-   - **Why the code and not the graph JSON:** the graph is extracted from the code exactly, so they hold the same information, and the code is about 4× shorter (7.9M vs 33M characters on v6) and easier for Claude to read.
+2. **Claude review** (`scripts/review_graphs/`): for each sampled row, Claude sees the **description and `render(graph)`**, the code re-drawn from what Mermaid parsed, and **flags** mismatches with a reason and a severity. It never rewrites code, which would bias the data toward Claude's style.
+   - **Why `render(graph)` and not the raw code (changed 2026-11-28):** raw code can look right but parse differently. On `Idle --> Select Product`, Claude would read the state the author meant, while Mermaid makes a state `Select`. `render(graph)` shows what Mermaid actually read.
+   - **Why not the graph JSON:** the rendered code holds the same information and is about 4× shorter.
    - **Output** (structured outputs): `{"match": "yes" | "minor" | "major", "issues": [{"kind": "missing" | "extra" | "wrong", "what": "..."}]}`. `minor` is a small extra or missing detail; `major` means the diagram doesn't do what the description asks.
    - Runs through the Batch API and reuses the judge's batching and caching (`deep_mermaid/eval/judge.py`).
 3. **Human check:** a person labels **every `major` flag** and ~25 `minor` flags as real or not.
