@@ -35,6 +35,7 @@ class SlotOutput:
     kind: torch.Tensor  # (B, N, K)
     ent_attrs: dict[str, torch.Tensor]  # (B, N, V)
     label_emb: torch.Tensor  # (B, N, H) L2-normalized
+    has_label: torch.Tensor  # (B, N) logits: does the entity have a label
     graph_attrs: dict[str, torch.Tensor]  # (B, V)
 
 
@@ -74,9 +75,11 @@ class StructuralPredictor(nn.Module):
         self.kind_head = nn.Linear(d, len(hv.entity_kind))
         self.ent_attr_heads = nn.ModuleDict({n: nn.Linear(d, len(h)) for n, h in hv.entity_attrs.items()})
         self.label_emb_head = nn.Linear(d, hidden_size)
+        self.has_label_head = nn.Linear(d, 1)  # decoding writes a label only when this says so
         self.graph_attr_heads = nn.ModuleDict({n: nn.Linear(d, len(h)) for n, h in hv.graph_attrs.items()})
         self.pair_mlp = nn.Sequential(nn.Linear(3 * d, d), nn.GELU(), nn.Linear(d, d), nn.LayerNorm(d))
         self.rel_kind_head = nn.Linear(d, len(hv.relation_kind))
+        self.rel_has_label_head = nn.Linear(d, 1)
         self.rel_attr_heads = nn.ModuleDict({n: nn.Linear(d, len(h)) for n, h in hv.relation_attrs.items()})
         self.label_decoder = LabelDecoder(vocab_size, len(hv.fields), d, cfg.label_layers, cfg.n_heads, cfg.d_ff,
                                           cfg.dropout, cfg.label_max_positions)
@@ -146,6 +149,7 @@ class StructuralPredictor(nn.Module):
             kind=self.mask("kind", self.kind_head(q), type_ids),
             ent_attrs={n: self.mask(f"ent.{n}", head(q), type_ids) for n, head in self.ent_attr_heads.items()},
             label_emb=F.normalize(self.label_emb_head(q).float(), dim=-1),
+            has_label=self.has_label_head(q).squeeze(-1).float(),
             graph_attrs={n: self.mask(f"graph.{n}", head(g), type_ids) for n, head in self.graph_attr_heads.items()},
         )
 
@@ -157,6 +161,9 @@ class StructuralPredictor(nn.Module):
 
     def rel_kind_logits(self, pv: torch.Tensor, type_ids: torch.Tensor) -> torch.Tensor:
         return self.mask("rel_kind", self.rel_kind_head(pv), type_ids)
+
+    def rel_has_label_logits(self, pv: torch.Tensor) -> torch.Tensor:
+        return self.rel_has_label_head(pv).squeeze(-1).float()
 
     def rel_attr_logits(self, pv: torch.Tensor, type_ids: torch.Tensor) -> dict[str, torch.Tensor]:
         return {n: self.mask(f"rel.{n}", head(pv), type_ids) for n, head in self.rel_attr_heads.items()}

@@ -72,6 +72,7 @@ class ModelConfig:
     dropout: float = 0.1
     max_tgt_positions: int = 512
     tie_embeddings: bool = True
+    arch: Literal["baseline", "part1"] = "baseline"  # part1: structural predictor (structured PR 5)
 
 
 @dataclass
@@ -164,6 +165,7 @@ class Part1Config:
     w_kind: float = 1.0
     w_attr: float = 1.0
     w_label_cos: float = 1.0
+    w_has_label: float = 1.0  # whether an entity / relation has a label (decides what decoding writes)
     w_text: float = 1.0
     w_rel: float = 1.0
     none_weight: float = 0.2
@@ -172,6 +174,7 @@ class Part1Config:
     w_type: float = 1.0
     aux_weight: float = 1.0  # weight of each earlier decoder layer's slot losses (DETR: 1)
     label_cache_dir: str = "outputs/encoder_cache"
+    exist_threshold: float = 0.5  # decoding keeps slots with p_exist above this
 
 
 @dataclass

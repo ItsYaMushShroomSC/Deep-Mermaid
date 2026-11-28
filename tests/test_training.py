@@ -312,7 +312,9 @@ def test_final_upload_after_exception_in_loop(setup, tmp_path, monkeypatch):
     cfg.wandb.upload_every = 100
     cfg.wandb.keep_old_versions = True
     calls = {"n": 0}
-    real = loop_mod.val_loss
+    from deep_mermaid.training import evaluation
+
+    real = evaluation.val_loss
 
     def flaky(*a, **k):
         calls["n"] += 1
@@ -322,7 +324,7 @@ def test_final_upload_after_exception_in_loop(setup, tmp_path, monkeypatch):
         out["loss"] = 10.0 - calls["n"]          # always a new best
         return out
 
-    monkeypatch.setattr(loop_mod, "val_loss", flaky)
+    monkeypatch.setattr(evaluation, "val_loss", flaky)  # BaselineTask looks it up at call time
     fake = FakeRun()
     with pytest.raises(RuntimeError, match="boom"):
         run(cfg, tok, ds, tmp_path, wandb_run=fake)

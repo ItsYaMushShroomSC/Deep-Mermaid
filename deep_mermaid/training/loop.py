@@ -1,4 +1,7 @@
-"""The training loop (docs/plans/05-train.md).
+"""The training loop (docs/plans/05-train.md), shared by every model (structured plan 005, decision 3).
+
+Everything model-specific (data, loss call, validation, generation check,
+extra checkpoint files) comes from a task in tasks.py, picked from model.arch by default.
 
 A "step" is one optimizer update; max_steps, warmup_steps, eval_every,
 gen_eval_every, log_every and wandb.upload_every all count updates. Every run
@@ -18,12 +21,10 @@ from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.data import DataLoader
 
 from deep_mermaid.config import Config, config_to_dict, save_config
-from deep_mermaid.data.collate import Collator
-from deep_mermaid.eval.metrics import format_table
 from deep_mermaid.training.checkpoint import BestUploader, load_last, read_last_meta, save_best, save_last
-from deep_mermaid.training.encoder_cache import CachedDataset, build_or_load
-from deep_mermaid.training.evaluation import gen_eval, pick_gen_subset, val_loss
+from deep_mermaid.training.evaluation import pick_gen_subset
 from deep_mermaid.training.schedule import warmup_cosine
+from deep_mermaid.training.tasks import make_task
 from deep_mermaid.utils import set_seed
 
 log = logging.getLogger(__name__)
@@ -67,8 +68,11 @@ def _flatten_gen(metrics: dict) -> dict:
 
 
 def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path, resume: bool = False,
-          overfit: bool = False, cpu: bool = False, wandb_run=None, stop_at: Optional[int] = None) -> TrainResult:
+          overfit: bool = False, cpu: bool = False, wandb_run=None, stop_at: Optional[int] = None,
+          task=None) -> TrainResult:
     """Train ``model`` on datasets["train"], evaluating on datasets["val"].
+
+    task: what's model-specific (tasks.py); None -> make_task(cfg) (by model.arch)
 
     cpu: force CPU (tests). wandb_run: use this run for model uploads instead of the
     tracker's (tests). stop_at: stop after this many steps without finishing the
@@ -77,6 +81,7 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
     from accelerate import Accelerator
 
     tc = cfg.train
+    task = task or make_task(cfg, tokenizer)
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     mixed = tc.mixed_precision if (torch.cuda.is_available() and not cpu) else "no"
@@ -93,15 +98,8 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
         save_config(cfg, run_dir / "config.yaml")
 
     # ---- data (with the frozen-encoder cache)
-    train_ds, val_ds = datasets["train"], datasets["val"]
-    if tc.cache_encoder:
-        with accelerator.main_process_first():
-            cache = build_or_load(model.encoder, {"train": train_ds, "val": val_ds}, cfg,
-                                  getattr(tokenizer, "name_or_path", type(tokenizer).__name__), accelerator.device)
-        train_items, val_items = CachedDataset(train_ds, cache["train"]), CachedDataset(val_ds, cache["val"])
-    else:
-        train_items, val_items = train_ds, val_ds
-    collate = Collator(train_ds.specials)
+    val_ds = datasets["val"]
+    train_items, val_items, collate = task.prepare(model, datasets, accelerator)
     loader_gen = torch.Generator().manual_seed(cfg.seed)
     train_loader = DataLoader(train_items, batch_size=tc.batch_size, shuffle=True, generator=loader_gen,
                               collate_fn=collate, num_workers=0)
@@ -145,22 +143,23 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
 
     def evaluate():
         nonlocal best_val, best_step
-        v = val_loss(model, val_loader, accelerator)
+        v = task.val_metrics(model, val_loader, accelerator)
         history.append((step, v["loss"]))
         improved = v["loss"] < best_val
         if improved:
             best_val, best_step = v["loss"], step
-        accelerator.log({"val/loss": v["loss"], "val/ppl": v["ppl"], "val/best_loss": best_val}, step=step)
-        log.info("step %d  val loss %.4f  ppl %.2f%s", step, v["loss"], v["ppl"], "  (best)" if improved else "")
+        accelerator.log({**{f"val/{k}": x for k, x in v.items()}, "val/best_loss": best_val}, step=step)
+        extra = "".join(f"  {k} {x:.4f}" for k, x in v.items() if k != "loss")
+        log.info("step %d  val loss %.4f%s%s", step, v["loss"], extra, "  (best)" if improved else "")
         if main:
             meta = {"step": step, "val_loss": v["loss"], "encoder": cfg.model.encoder_name,
                     "tokenizer": cfg.model.encoder_name, "run_id": run_id}
             if improved:
-                save_best(unwrapped, cfg, best_dir, meta)
+                save_best(unwrapped, cfg, best_dir, meta, extra_files=task.best_files(unwrapped))
             save_last(unwrapped, optimizer, scheduler,
                       {"step": step, "best_val_loss": None if best_val == float("inf") else best_val,
                        "best_step": best_step, "run_id": run_id, "val_history": history},
-                      run_dir / "last", loader_gen)
+                      run_dir / "last", loader_gen, extra_files=task.best_files(unwrapped))
             uploader.maybe_upload(best_dir, best_step, step)
         accelerator.wait_for_everyone()
 
@@ -169,9 +168,7 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
         if not main:
             return
         t0 = time.time()
-        metrics, samples = gen_eval(unwrapped, val_ds, gen_idx, tokenizer, cfg.generation,
-                                    temperature=0.0 if overfit else None,
-                                    validator_dir=cfg.eval.validator_dir, device=accelerator.device)
+        metrics, samples = task.gen_check(unwrapped, gen_idx, overfit, accelerator.device)
         gen_metrics = metrics
         accelerator.log(_flatten_gen(metrics), step=step)
         if run is not None:
@@ -180,18 +177,21 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
             cols = list(samples[0]) if samples else []
             run.log({"gen/samples": wandb.Table(columns=cols, data=[list(s.values()) for s in samples])}, step=step)
         log.info("step %d  generation check (%d examples, %.0fs)\n%s",
-                 step, len(gen_idx), time.time() - t0, format_table(metrics))
+                 step, len(gen_idx), time.time() - t0, task.format(metrics))
 
     # ---- loop
     model.train()
     it = batches()
     # Running loss stays on the device; .item() only at log time (no CPU-GPU sync every batch).
     running, n_running, t_start = torch.zeros((), device=accelerator.device), 0, time.time()
+    # model-reported loss parts (Part 1): sum and number of micro-batches that reported each one
+    running_parts: dict[str, torch.Tensor] = {}
+    part_counts: dict[str, int] = {}
     try:
         while step < tc.max_steps and (stop_at is None or step < stop_at):
             batch = next(it)
             with accelerator.accumulate(model):
-                loss = model(batch).loss
+                loss, parts = task.loss(model, batch)
                 accelerator.backward(loss)
                 grad_norm = None
                 if accelerator.sync_gradients:
@@ -199,6 +199,9 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
                 optimizer.step()
                 optimizer.zero_grad()
             running += loss.detach().float()
+            for k, v in parts.items():
+                running_parts[k] = running_parts.get(k, 0.0) + v.float()
+                part_counts[k] = part_counts.get(k, 0) + 1
             n_running += 1
             if not accelerator.sync_gradients:
                 continue
@@ -209,11 +212,13 @@ def train(cfg: Config, model, tokenizer, datasets: dict, *, run_dir: str | Path,
                 lr = scheduler.get_last_lr()[0]
                 train_loss = (running / n_running).item()
                 accelerator.log({"train/loss": train_loss, "train/lr": lr,
-                                 "train/grad_norm": float(grad_norm) if grad_norm is not None else None},
+                                 "train/grad_norm": float(grad_norm) if grad_norm is not None else None,
+                                 **{f"train/{k}": (v / part_counts[k]).item() for k, v in running_parts.items()}},
                                 step=step)
                 log.info("step %d/%d  loss %.4f  lr %.2e  (%.2fs/step)", step, tc.max_steps,
                          train_loss, lr, (time.time() - t_start) / tc.log_every)
                 running, n_running, t_start = torch.zeros_like(running), 0, time.time()
+                running_parts, part_counts = {}, {}
             if step % tc.eval_every == 0 or step == tc.max_steps:
                 evaluate()
             if step % tc.gen_eval_every == 0 or step == tc.max_steps:
