@@ -1,0 +1,212 @@
+{
+ "flowchart": {
+  "code": "flowchart LR\n  A[Start] -->|yes| B{Check}\n  B -.-> C((Done)) & D\n  C <==> D\n  subgraph S1[Group]\n    C\n  end",
+  "type": "flowchart",
+  "raw": {
+   "direction": "LR",
+   "vertices": [
+    {
+     "id": "A",
+     "text": "Start",
+     "type": "square",
+     "labelType": "text"
+    },
+    {
+     "id": "B",
+     "text": "Check",
+     "type": "diamond",
+     "labelType": "text"
+    },
+    {
+     "id": "C",
+     "text": "Done",
+     "type": "circle",
+     "labelType": "text"
+    },
+    {
+     "id": "D",
+     "text": "D",
+     "type": null,
+     "labelType": "text"
+    }
+   ],
+   "edges": [
+    {
+     "start": "A",
+     "end": "B",
+     "type": "arrow_point",
+     "stroke": "normal",
+     "length": 1,
+     "text": "yes"
+    },
+    {
+     "start": "B",
+     "end": "C",
+     "type": "arrow_point",
+     "stroke": "dotted",
+     "length": 1,
+     "text": ""
+    },
+    {
+     "start": "B",
+     "end": "D",
+     "type": "arrow_point",
+     "stroke": "dotted",
+     "length": 1,
+     "text": ""
+    },
+    {
+     "start": "C",
+     "end": "D",
+     "type": "double_arrow_point",
+     "stroke": "thick",
+     "length": 1,
+     "text": ""
+    }
+   ],
+   "subgraphs": [
+    {
+     "id": "S1",
+     "title": "Group",
+     "nodes": [
+      "C"
+     ]
+    }
+   ]
+  }
+ },
+ "stateDiagram": {
+  "code": "stateDiagram-v2\n  [*] --> Idle\n  state \"Waiting\" as W\n  Idle --> W : go\n  state Comp {\n    [*] --> Inner\n  }\n  state ch <<choice>>\n  W --> ch",
+  "type": "stateDiagram",
+  "raw": {
+   "direction": "TB",
+   "root": {
+    "id": "root",
+    "doc": [
+     {
+      "stmt": "relation",
+      "state1": {
+       "stmt": "state",
+       "id": "root_start",
+       "type": "default",
+       "description": "",
+       "start": true
+      },
+      "state2": {
+       "stmt": "state",
+       "id": "Idle",
+       "type": "default",
+       "description": ""
+      }
+     },
+     {
+      "stmt": "state",
+      "id": "W",
+      "type": "default",
+      "description": "Waiting"
+     },
+     {
+      "stmt": "relation",
+      "state1": {
+       "stmt": "state",
+       "id": "Idle",
+       "type": "default",
+       "description": ""
+      },
+      "state2": {
+       "stmt": "state",
+       "id": "W",
+       "type": "default",
+       "description": ""
+      },
+      "description": "go"
+     },
+     {
+      "stmt": "state",
+      "id": "Comp",
+      "type": "default",
+      "description": "",
+      "doc": [
+       {
+        "stmt": "relation",
+        "state1": {
+         "stmt": "state",
+         "id": "Comp_start",
+         "type": "default",
+         "description": "",
+         "start": true
+        },
+        "state2": {
+         "stmt": "state",
+         "id": "Inner",
+         "type": "default",
+         "description": ""
+        }
+       }
+      ]
+     },
+     {
+      "stmt": "state",
+      "id": "ch",
+      "type": "choice"
+     },
+     {
+      "stmt": "relation",
+      "state1": {
+       "stmt": "state",
+       "id": "W",
+       "type": "default",
+       "description": ""
+      },
+      "state2": {
+       "stmt": "state",
+       "id": "ch",
+       "type": "default",
+       "description": ""
+      }
+     }
+    ]
+   }
+  }
+ },
+ "mindmap": {
+  "code": "mindmap\n  root((Topic))\n    A[Branch]\n      a1\n    B)cloud(",
+  "type": "mindmap",
+  "raw": {
+   "root": {
+    "nodeId": "root",
+    "descr": "Topic",
+    "type": 3,
+    "icon": null,
+    "class": null,
+    "children": [
+     {
+      "nodeId": "A",
+      "descr": "Branch",
+      "type": 2,
+      "icon": null,
+      "class": null,
+      "children": [
+       {
+        "nodeId": "a1",
+        "descr": "a1",
+        "type": 0,
+        "icon": null,
+        "class": null,
+        "children": []
+       }
+      ]
+     },
+     {
+      "nodeId": "B",
+      "descr": "cloud",
+      "type": 4,
+      "icon": null,
+      "class": null,
+      "children": []
+     }
+    ]
+   }
+  }
+ }
+}

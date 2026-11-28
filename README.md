@@ -107,6 +107,21 @@ _To be filled in from the GPU-trained baseline:_ `python scripts/evaluate.py --c
 
 Test loss / perplexity: _tbd_ · Checkpoint: _tbd_ (W&B run, step, val loss)
 
+## Graph tools (structure-aware model)
+Code ↔ typed graph for flowchart, state and mindmap diagrams, using Mermaid's own parser ([plan](docs/plans/structured/002-graph-tooling-a.md)). They need the same Node setup as the validator.
+
+```python
+from deep_mermaid.graph import extract_graphs, render, canonicalize_ids
+[r] = extract_graphs(["flowchart TD\n  A[Start] --> B{Ok?}"])   # r.graph, r.dropped (what the graph can't express)
+render(r.graph)                    # rule-based graph -> code, IDs n0, n1, ... in canonical order
+canonicalize_ids([code])[0].code   # reference code with hidden IDs renamed and styling/notes removed (verified)
+```
+
+```bash
+python scripts/graph_roundtrip.py            # extract -> render -> extract on every reference; per-type report
+python scripts/build_graph_vocab.py          # rebuilds deep_mermaid/graph/vocab.yaml from the train split
+```
+
 ## Config
 All settings live in [configs/baseline.yaml](configs/baseline.yaml). Any value can be overridden from the command line with dotted keys:
 
@@ -129,8 +144,9 @@ deep_mermaid/
   eval/             metrics, Mermaid syntax validation, LLM judge (PR 4)
   training/         loop, val/generation eval, checkpoints, encoder cache (PR 5)
   evaluation.py     final test-set evaluation (PR 6)
-scripts/            train / evaluate / agreement / inspect / judge entry points (PRs 2, 4, 5, 6)
-tools/              mermaid_validator (Node, pinned mermaid)    (PR 4)
+  graph/            graph schema, extraction, renderer, canonical order, vocab (structured PR 2)
+scripts/            train / evaluate / agreement / inspect / judge / graph entry points
+tools/              mermaid_validator (Node, pinned mermaid): validate.mjs, extract.mjs
 tests/              pytest suite
 docs/plans/         roadmap and per-PR plans
 ```

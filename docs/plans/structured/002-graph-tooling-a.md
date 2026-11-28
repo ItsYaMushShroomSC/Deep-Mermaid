@@ -81,6 +81,31 @@ These frequencies decide several of the decisions below. Measure them with a fir
 | entities per diagram: p50 / p99 / max, **including subgraphs and start/end nodes** | all three | N = 48 queries (architecture §2) |
 | label length in Qwen tokens: p50 / p99 / max | all three | the label decoder's 16-token cap (architecture §5) |
 
+### Measured (2026-11-24, dataset v4 `3de5c9c`, all splits, `scripts/graph_roundtrip.py`)
+| | flowchart (5,300) | state (2,576) | mindmap (1,106) |
+|---|---|---|---|
+| parsed / render valid / round-trip / renamed | 100% / 100% / 100% / 100% | 100% / 100% / 100% / 100% | 100% / 100% / 100% / 100% |
+| duplicate relation | 0.6% | 2.1% (decision 4) | — |
+| self-loop | 0.1% | 3.5% | — |
+| styling / notes / comments | 4.2% / — / 0% | 0.4% / 6.9% / 0.3% | 0% / — / 0.1% |
+| bare nodes / untitled subgraphs / auto-ID subgraphs | 18.6% / 0.9% / 8.0% | — | — |
+| described states / choice-fork-join / composites | — | 12.3% / 17.0% / 16.3% | — |
+| concurrency regions (`--`) | — | 2.6% | — |
+| `X <<choice>>` without `state` (fixed up, counted) | — | 0.5% | — |
+| non-rectangle shapes | 2.2% | — | — |
+| icons | — | — | 0.1% |
+| entities p50 / p99 / max | 6 / 13 / 22 | 7 / 28 / 35 | 13 / **51 / 77** |
+| relations p50 / p99 / max | 5 / 13 / 21 | 7 / 43 / 63 | 12 / 50 / 76 |
+| label Qwen tokens p50 / p99 / max | 2 / 7 / 18 | 2 / 7 / 22 | 2 / 5 / 16 |
+
+- **N = 48 is too small for mindmaps:** the p99 is 51 and the max is 77. Raise N to ~80, or cap mindmap size in the data. **Open, for PR 5.**
+- **A few labels exceed the 16-token label cap** (max 22); p99 is 7.
+- **Flowcharts are very uniform:** in train, 99% of edges are solid arrows and 99% of nodes are rectangles (`vocab.yaml`). PR 5's classifier heads will be very imbalanced.
+- **Changes for v4:**
+  - Concurrency regions became `region` entities (`composite → region → states`), each with its own `[*]`, instead of being flattened.
+  - Start/end IDs are named after their scope (`Bid/region1_start`), so the random divider IDs never reach the graph.
+  - The state renderer declares plain states first in each scope, and orders composite blocks and regions so that a block comes before any block that mentions its states.
+
 ## Design decisions to review
 
 ### Schema
@@ -106,16 +131,17 @@ These frequencies decide several of the decisions below. Measure them with a fir
 | Type | Entities | Relations | Attrs |
 |---|---|---|---|
 | flowchart | `node`, `subgraph` | `solid`, `dotted`, `thick`, `invisible` (from `stroke`), `contains` (subgraph → node or subgraph) | node `shape`; edge `head` ∈ {arrow, open, circle, cross} and `both_ends` (bool); graph `direction` |
-| state | `state`, `start`, `end`, `composite` | `transition` (label = event text), `contains` (composite → child, including its own start/end) | state `shape` ∈ {default, choice, fork, join}; graph `direction` |
+| state | `state`, `start`, `end`, `composite`, `region` | `transition` (label = event text), `contains` (composite → child or region, region → child, including their own start/end) | state `shape` ∈ {default, choice, fork, join}; graph `direction` |
 | mindmap | `node` | `child` (parent → child) | node `shape` ∈ {default, round, square, circle, cloud, bang, hexagon} |
 
 4. **Duplicate relations (same ordered pair):** the schema allows one relation per pair, so **the first one is kept, the rest are dropped and counted** (`duplicate_relation`). Revisit if the measurement shows this in more than ~3% of a type's diagrams. For state diagrams, two events between the same two states carry meaning, so if that happens often, the alternative is to merge the labels (`"x / y"`).
+   - **Measured on the old dataset: over the threshold for state (5.6% of diagrams; flowchart 0.6%).** On v4 it's 2.1% of state diagrams, now under the threshold. Of the 30 duplicate state pairs, 12 repeat the same label (harmless to drop) and 18 have different events, e.g. `Payment → Idle` on "Payment Successful" and on "Payment Failed". **Open:** keep the first (current code), or merge different labels.
 5. **Self-loops are kept** as relations with `src == tgt`. **PR 5 must score the diagonal `(i, i)` of the pair head.** Note this in the PR 5 plan.
 6. **Flowchart edge style is a relation kind plus two attrs, not one combined kind.** The kind is the line (`stroke`), `head` is the arrowhead, and `both_ends` marks `<-->`. That keeps each classifier head small, and Mermaid's 7 × 4 combinations don't need their own kinds. Edge `length` is dropped and counted.
 7. **Shape maps merge synonyms**: `square`/`rect`/`@{shape: rect}` → `rect`, `cyl`/`cylinder` → `cylinder`, bare (`null`) → `rect`. The full table lives in `extract.py` next to the renderer's reverse table, and a test checks that every vocab value has a renderer entry.
 8. **State scopes:**
    - Start/end nodes are entities of kind `start`/`end`, contained in their composite (or at the root), so `[*]` inside a composite round-trips.
-   - **Concurrency regions are flattened** into their composite: the divider is dropped and counted, and its random ID never reaches the graph.
+   - **Concurrency regions are `region` entities** (changed for v4, where 2.6% of state diagrams use them): `composite → region → states`, each region with its own `[*]`. Their IDs are deterministic (`<composite>/region1`), so Mermaid's random divider IDs never reach the graph.
    - Notes are dropped and counted.
    - Multi-line descriptions are joined with `<br>`.
    - The state label is its description if it has one, otherwise its ID.
@@ -128,13 +154,13 @@ These frequencies decide several of the decisions below. Measure them with a fir
    - `canonicalize(graph)` reorders `entities`, rewrites every relation's `src`/`tgt`, and sorts relations by `(src, tgt)`.
    - **Consequence to accept:** sibling order in the canonical graph is by label, while the renamed target code keeps the reference's own line order. `n0, n1, …` therefore don't appear in increasing order in the code. That is fine for the renderer model, but stated here so it isn't a surprise in PR 6.
 10. **`canonicalize_ids(code) -> str`** renames **hidden IDs** to `n{i}` in canonical order:
-    - **Hidden:** a flowchart node or subgraph with a separate label/title (`A[Start]`, `subgraph S1[Group]`), a state with a description, and a mindmap node with brackets (`A[Branch]`).
+    - **Hidden:** a flowchart node or subgraph with a separate label/title (`A[Start]`, `subgraph S1[Group]`), a state with a description, a choice/fork/join state (they show no text, so their label is `""`), and a mindmap node with brackets (`A[Branch]`).
     - **Shown** (bare flowchart `A`, a subgraph without a title, a plain state, a bare mindmap node): the ID *is* the label.
       - **Problem:** architecture §6 says not to rename these, but then `n0, n1, …` has gaps, and the renderer has to copy arbitrary IDs from labels.
       - **Decided:** rename them too, and write the label at the first occurrence (`A` → `n0["A"]`, `subgraph Outer` → `subgraph n2["Outer"]`). The diagram shows the same text, and every node is `n{i}`. For state, `Idle` → `state "Idle" as n0` is a bigger rewrite, so **plain state names stay unchanged**, as the architecture says.
-      - Mindmap IDs are never referenced again (the tree comes from indentation), but they are renamed too, for consistency.
+      - **Mindmap (changed during implementation):** a default-shape node has no syntax other than its bare text, so it can't be renamed without changing its shape. Only bracketed nodes are renamed, and a bracketed node with no ID (`["text"]`) gets one inserted (`n3["text"]`).
       - This changes architecture §6 ("only hidden IDs are renamed"), so §6 is updated to match.
-    - **How:** Mermaid gives no source positions, so this needs a small per-type lexer that masks label regions (quoted strings, bracket contents, `|edge labels|`, `-- text -->`, text after `:`) and replaces whole-token IDs outside them.
+    - **How (changed during implementation):** instead of a hand-written lexer, ID positions come from **Mermaid's own lexer** (`extract.mjs` with `tokens: true`). It marks node references as `NODE_STRING`/`ID`/`NODE_ID` and label text as `TEXT`/`EDGE_TEXT`/`DESCR`, so text inside labels is never touched. Some state tokens (`CHOICE`, `COMPOSIT_STATE`) are positioned at the start of their statement, so the ID is searched as a whole word from there.
     - **Verified every time:** the renamed code is extracted again and must give a graph equal to the original (decision 2), with every `id` equal to its `n{i}`. If not, the original code is returned unchanged and the failure is counted. Target: **≥ 99% renamed per type**.
 
 ### Renderer
@@ -199,6 +225,7 @@ deep_mermaid/graph/schema.py                 Graph, Entity, Relation, to/from JS
 deep_mermaid/graph/extract.py                extract_graphs(), from_raw_flowchart/state/mindmap, mapping tables
 deep_mermaid/graph/render.py                 render(), one function per type
 deep_mermaid/graph/canonical.py              canonical_order, canonicalize, canonicalize_ids (+ per-type lexers)
+deep_mermaid/graph/vocab.py                  build_vocab, load_vocab, apply_vocab (unseen values -> other)
 deep_mermaid/graph/vocab.yaml                flowchart, stateDiagram, mindmap
 scripts/build_graph_vocab.py
 scripts/graph_roundtrip.py
