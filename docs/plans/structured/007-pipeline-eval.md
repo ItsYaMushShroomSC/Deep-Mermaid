@@ -21,7 +21,10 @@ After this PR:
   - It scores against the **raw** `code` and assumes one model with `model.generate`.
 - **Judges:**
   - v1, `eval/judge.py`: sees the reference. This is what `evaluate()` calls now.
-  - v2, `blind_judge.py`: reference-free and blind to which run a diagram came from. It exists locally (results in `results/judge-v2/`) but is **not on main yet**.
+  - v2, `eval/blind_judge.py` + `scripts/blind_judge.py`: the judge we already use. Its earlier baseline results are in `results/judge-v2/`.
+    - It never sees the reference, and all runs' diagrams go in one shuffled batch, so it can't tell which run wrote a diagram.
+    - It scores `prompt_adherence`, `readability` and `logical_coherence`.
+    - It is **not committed yet** (not on main or any branch).
 
 ## What is missing
 1. **The pipeline object.** `predict_graphs.py` and `render_graphs.py` are two scripts linked by a file. `evaluate()` needs one thing that turns descriptions into code in memory.
@@ -74,12 +77,15 @@ descriptions ─► Part 1 (predict, threshold from its checkpoint) ─► Graph
 - `canonicalize_ids` calls the Node extractor. This adds one validator-style pass, about the cost of the validity check.
 - `predictions.jsonl` keeps `pred` (raw) and adds `pred_renamed`, so either version can be rescored later.
 
-### 4. Judge
+### 4. Judge: blind v2 (decided)
+- **We keep using the v2 judge**, the one behind `results/judge-v2/`. v1 is not used for these results, and v1 and v2 scores are never mixed.
+- Both models' predictions are judged **in one blind batch** (`scripts/blind_judge.py` with both prediction files). Neither model gets an advantage, and diagrams both models share are judged once, through the cache.
 - The judge grades **raw** predictions. It reads diagrams, not IDs, so renaming doesn't matter there.
-- Which judge is decision 2 below.
+- `readability` matters most here: it penalizes duplicated nodes and edges, which is exactly the Part 1 failure PR 5e targets.
+- `evaluate()` runs no judge for this comparison (`--no-judge`). `compare_runs.py` reads the v2 summary from the blind-judge output folder.
 
 ### 5. Comparison (`scripts/compare_runs.py`)
-- Input: two or more eval folders (each with `metrics.json`, plus judge files if present).
+- Input: two or more eval folders (each with `metrics.json`), plus the blind v2 judge output for those runs.
 - Output: `results/<name>/<split>/comparison.md`, a table per metric, overall and per type, with `n` per type and the rename rate. Raw-code numbers go in their own appendix table.
 - For the full model it adds a short **pipeline health** table: graphs cut, graphs unserializable, and predicted-type accuracy (Part 1) vs. code-type accuracy (end to end).
 
@@ -99,12 +105,14 @@ descriptions ─► Part 1 (predict, threshold from its checkpoint) ─► Graph
 7. **Runs on v10 test:**
    - the baseline, re-scored with renamed metrics
    - the full model
+   - the blind v2 judge on both models' predictions in one batch
    - `comparison.md` committed under `results/`
 
 ## Prerequisites (outside this PR)
 - **PR 5e merged and Part 1 retrained on v10.** The first Part 1 run predicts duplicate entities and far too many edges. Full-model numbers from that run would mostly measure that bug. The code in this PR doesn't depend on it, so it can be written in parallel. Only step 7 waits.
 - **Trained Part 2 on v10** (the PR 6 full run).
 - **Baseline retrained on v10** (architecture §4c). Confirm the run exists and is pinned to `b46b187`, the revision all three configs use.
+- **Blind v2 judge committed** (`eval/blind_judge.py`, `scripts/blind_judge.py`, its tests) in its own PR, before step 7.
 
 ## Out of scope
 - Stage-isolation setups and graph metrics (issue #21). `predictions.jsonl` keeps each predicted graph, so #21 can use it directly.
@@ -117,9 +125,7 @@ descriptions ─► Part 1 (predict, threshold from its checkpoint) ─► Graph
    - **(a) Recommended:** headline = both greedy. Also report the baseline at t=1.0 in the appendix, so it stays comparable with earlier numbers. Part 1's graph decoding is deterministic either way.
    - (b) Both at t=1.0: fair, but adds sampling noise to a model built to transcribe.
    - (c) Each at its own default: not like-for-like.
-2. **Which judge.**
-   - **(a) Recommended:** the blind v2 judge, with both models' predictions in one shuffled batch. It can't favor either model, and it doesn't penalize the renamed IDs. It needs `blind_judge.py` merged first, in its own PR.
-   - (b) The v1 judge already wired into `evaluate()`. It is available now, but it sees the reference, whose IDs neither model reproduces.
+2. **Which judge.** **Decided (2026-11-30): the blind v2 judge**, the one we already used for `results/judge-v2/`, with both models judged in one batch (§4). v1 is not used.
 3. **Type conditioning for the headline.**
    - **(a) Recommended:** Part 1's predicted type, the true end-to-end setting.
    - (b) Gold type, which would hide type-head errors that the baseline has to pay for.
