@@ -8,11 +8,17 @@
     python scripts/blind_judge.py --predictions results/baseline-v1/test/predictions.jsonl \
         --out-dir results/judge-v2/test
 
-From one predictions file it builds two runs over the same examples:
+    # several models in one batch (plan 007: baseline vs. the full structure-aware model)
+    python scripts/blind_judge.py --run baseline=<baseline eval dir>/predictions.jsonl \
+        --run structured=<pipeline eval dir>/predictions.jsonl --out-dir results/structured-vs-baseline/test
+
+From --predictions it builds two runs over the same examples:
   reference: each record's dataset reference, graded as if it were the answer
   model:     each record's model prediction
-The judge never sees the reference alongside a prediction, and both runs' calls
-are mixed into one batch under opaque ids, so it cannot tell the runs apart.
+With --run NAME=PATH (repeatable) every file is its own run, plus "reference" built
+from the first run's records (--no-reference leaves it out). The judge never sees the
+reference alongside a prediction, and all runs' calls are mixed into one batch under
+opaque ids, so it cannot tell the runs apart.
 Scores: prompt_adherence and readability (request + diagram), and
 logical_coherence (diagram only). See deep_mermaid/eval/blind_judge.py.
 
@@ -50,11 +56,47 @@ def spread_sample(records: list[dict], n: int) -> list[dict]:
     return out
 
 
+def parse_runs(specs: list[str]) -> dict[str, str]:
+    """["baseline=a.jsonl", "structured=b.jsonl"] -> {"baseline": "a.jsonl", ...} (order kept)."""
+    runs: dict[str, str] = {}
+    for spec in specs:
+        name, sep, path = spec.partition("=")
+        name = name.strip()
+        if not sep or not name or not path:
+            raise ValueError(f"--run takes NAME=PATH, got {spec!r}")
+        if name in runs or name == "reference":
+            raise ValueError(f"run name {name!r} is used twice or reserved")
+        runs[name] = path
+    return runs
+
+
+def load_runs(sources: dict[str, str], limit=None, reference: bool = True) -> dict[str, list[dict]]:
+    """{run name: records}. "reference" (first) holds the first run's references as predictions.
+
+    Only sample 0 of each file is judged. With ``limit`` every run keeps the same examples:
+    the first run's spread sample."""
+    runs: dict[str, list[dict]] = {}
+    for name, path in sources.items():
+        with open(path, encoding="utf-8") as f:
+            runs[name] = [r for r in map(json.loads, (line for line in f if line.strip())) if r.get("sample", 0) == 0]
+    names = list(runs)
+    if limit:
+        runs[names[0]] = spread_sample(runs[names[0]], limit)
+        keep = {r["id"] for r in runs[names[0]]}
+        for name in names[1:]:
+            runs[name] = [r for r in runs[name] if r["id"] in keep]
+    first = runs[names[0]]
+    if not reference:
+        return runs
+    # Every reference is valid Mermaid (cleaned dataset; README "Baseline results").
+    return {"reference": [{**r, "pred": r["ref"], "valid": True} for r in first], **runs}
+
+
 def comparison_md(summaries: dict[str, dict], meta: dict) -> str:
     runs = list(summaries)
     lines = [f"# Blind judge ({PROMPT_VERSION}) results", "",
              f"Judge: {meta['model']}, effort {meta['effort']}, {meta['mode']} mode. "
-             f"Source predictions: `{meta['predictions']}`.", "",
+             "Source predictions: " + ", ".join(f"`{p}`" for p in meta["predictions"]) + ".", "",
              "The judge never sees the reference next to a prediction and cannot tell the runs apart. "
              "`prompt_adherence` and `readability` are graded from the request + diagram; "
              "`logical_coherence` from the diagram alone. Scores are 1-5. "
@@ -99,7 +141,11 @@ def comparison_md(summaries: dict[str, dict], meta: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default="configs/baseline.yaml")
-    ap.add_argument("--predictions", required=True, help="predictions JSONL with id/text/ref/pred/diagram_type")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--predictions", help="predictions JSONL with id/text/ref/pred/diagram_type (run 'model')")
+    src.add_argument("--run", action="append", metavar="NAME=PATH",
+                     help="a named run's predictions JSONL; repeat for several models in one batch")
+    ap.add_argument("--no-reference", action="store_true", help="with --run: don't judge the references")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--limit", type=int, default=None, help="judge only N examples, spread across types")
     ap.add_argument("--mode", choices=["batch", "sync"], default=None)
@@ -116,16 +162,11 @@ def main() -> int:
     if args.mode:
         cfg.mode = args.mode
 
-    with open(args.predictions, encoding="utf-8") as f:
-        model_recs = [json.loads(line) for line in f if line.strip()]
-    if args.limit:
-        model_recs = spread_sample(model_recs, args.limit)
-    # Every reference is valid Mermaid (cleaned dataset; README "Baseline results").
-    runs = {
-        "reference": [{**r, "pred": r["ref"], "valid": True} for r in model_recs],
-        "model": model_recs,
-    }
-
+    try:
+        sources = parse_runs(args.run) if args.run else {"model": args.predictions}
+    except ValueError as e:
+        ap.error(str(e))
+    runs = load_runs(sources, args.limit, reference=not args.no_reference)
     judge = BlindJudge(cfg, args.cache_dir)
     all_calls = [c for recs in runs.values() for c in calls_for(recs)]
     pending = judge.to_send(all_calls, rejudge_errors=args.rejudge_errors)
@@ -148,17 +189,18 @@ def main() -> int:
         (out_dir / name).mkdir(parents=True, exist_ok=True)
         (out_dir / name / "judgments.json").write_text(json.dumps({
             "prompt_version": PROMPT_VERSION, "model": cfg.model, "effort": cfg.effort,
-            "predictions": args.predictions, "run": name, "summary": summary, "judgments": rows,
+            "predictions": sources.get(name, sources[next(iter(sources))]), "run": name, "summary": summary,
+            "judgments": rows,
         }, indent=1), encoding="utf-8")
         print()
         print(format_summary(summary, f"{name}: mean scores (1-5)"))
-    meta = {"model": cfg.model, "effort": cfg.effort, "mode": cfg.mode, "predictions": args.predictions}
+    meta = {"model": cfg.model, "effort": cfg.effort, "mode": cfg.mode, "predictions": list(sources.values())}
     (out_dir / "comparison.md").write_text(comparison_md(summaries, meta), encoding="utf-8")
     cost = judge.actual_cost_usd()
     u = judge.usage
     print(f"\nThis run: {u['input_tokens']} input + {u['output_tokens']} output tokens"
           + (f" = {fmt_usd(cost)}" if cost is not None else ""))
-    print(f"wrote {out_dir}/reference/judgments.json, {out_dir}/model/judgments.json, {out_dir}/comparison.md")
+    print("wrote " + ", ".join(f"{out_dir}/{name}/judgments.json" for name in runs) + f", {out_dir}/comparison.md")
     return 0
 
 
