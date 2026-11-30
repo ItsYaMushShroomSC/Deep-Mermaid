@@ -78,7 +78,8 @@ def test_train_part1_saves_best_with_vocab_and_reloads(tmp_path, cache):
     res = train(cfg, model, tok, {"train": ds["train"], "val": ds["val"]}, run_dir=tmp_path / "run",
                 cpu=True, task=task)
     assert res.last_step == 6 and res.best_step is not None and len(res.val_history) == 3
-    assert set(res.gen_metrics["overall"]) == {"n", "graph_exact", "type_acc", "entity_f1", "relation_f1"}
+    assert set(res.gen_metrics["overall"]) == {"n", "graph_exact", "type_acc", "entity_f1", "relation_f1",
+                                               "rel_label_acc", "rel_label_repeat"}
     best = res.best_dir
     assert json.loads((best / "meta.json").read_text())["step"] == res.best_step
     assert HeadVocab.load(best / "graph_vocab.yaml").types == hv.types
@@ -90,12 +91,14 @@ def test_train_part1_saves_best_with_vocab_and_reloads(tmp_path, cache):
     assert all(torch.equal(v, fresh.trainable_state_dict()[k]) for k, v in sd.items())
 
 
-def test_part1_overfit_through_train(tmp_path):
+@pytest.mark.parametrize("label_loss,rel_label_loss", [("cos", "none"), ("nce", "nce")])
+def test_part1_overfit_through_train(tmp_path, label_loss, rel_label_loss):
     """The --overfit verdict on 8 rows: every graph exact, through train() and the graph check."""
     import importlib
 
     cfg = make_cfg(tmp_path, "train.max_steps=300", "train.warmup_steps=10", "train.eval_every=100",
-                   "train.gen_eval_every=300", "train.log_every=100", "train.batch_size=8")
+                   "train.gen_eval_every=300", "train.log_every=100", "train.batch_size=8",
+                   f"part1.label_loss={label_loss}", f"part1.rel_label_loss={rel_label_loss}")
     tok = FakeTokenizer()
     ds = build_datasets(cfg, tok, row_loader=fake_rows)
     sub = importlib.import_module("scripts.train").overfit_subset(ds["train"], 8, seed=0)
