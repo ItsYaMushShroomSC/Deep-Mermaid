@@ -37,27 +37,34 @@ def load_checkpoint(ref: Optional[str | Path] = None, *, device=None, output_dir
     ("<entity>/<project>/model-<run_id>:best"), or None for the newest
     <output_dir>/*/best. ``model`` / ``api`` are injectable for tests.
     """
+    ckpt_dir = resolve_checkpoint(ref, output_dir=output_dir, api=api)
+    model, cfg, meta = load_best(ckpt_dir, model=model, device=device)
+    return model, cfg, meta, ckpt_dir
+
+
+def resolve_checkpoint(ref: Optional[str | Path] = None, *, output_dir: str | Path = "outputs/baseline",
+                       api=None) -> Path:
+    """A local best/ folder for ``ref``: a best/ folder, a run folder containing best/, a W&B artifact
+    reference ("<entity>/<project>/model-<run_id>:best", downloaded to outputs/artifacts/), or None for
+    the newest <output_dir>/*/best."""
     if ref is None:
         found = sorted(Path(output_dir).glob("*/best/meta.json"), key=lambda p: p.stat().st_mtime)
         if not found:
             raise FileNotFoundError(f"no checkpoint found under {output_dir}/*/best; pass --ckpt")
-        ckpt_dir = found[-1].parent
-        log.info("no --ckpt given: using the newest checkpoint, %s", ckpt_dir)
-    elif Path(ref).exists():
-        ckpt_dir = Path(ref)
-        if (ckpt_dir / "best").is_dir():
-            ckpt_dir = ckpt_dir / "best"
-    else:
-        if api is None:
-            import wandb
+        log.info("no --ckpt given: using the newest checkpoint, %s", found[-1].parent)
+        return found[-1].parent
+    if Path(ref).exists():
+        d = Path(ref)
+        return d / "best" if (d / "best").is_dir() else d
+    if api is None:
+        import wandb
 
-            api = wandb.Api()
-        artifact = api.artifact(str(ref), type="model")
-        root = Path("outputs/artifacts") / re.sub(r"[^\w.-]+", "_", str(ref))
-        ckpt_dir = Path(artifact.download(root=str(root)))
-        log.info("downloaded %s -> %s", ref, ckpt_dir)
-    model, cfg, meta = load_best(ckpt_dir, model=model, device=device)
-    return model, cfg, meta, ckpt_dir
+        api = wandb.Api()
+    artifact = api.artifact(str(ref), type="model")
+    root = Path("outputs/artifacts") / re.sub(r"[^\w.-]+", "_", str(ref))
+    d = Path(artifact.download(root=str(root)))
+    log.info("downloaded %s -> %s", ref, d)
+    return d
 
 
 # The reported baseline setting (plan decision 1): T=1.0, seed 0, 1 sample, full split. Only this
@@ -198,6 +205,46 @@ def evaluate_pipeline(pipeline, cfg: Config, dataset, tokenizer, *, out_dir: str
                          yes=yes, limit=limit, judge_impl=judge_impl, out=out)
 
 
+RESCORE_KEEP = ("loss", "ppl", "pipeline", "gold_type")
+_SCORED_FIELDS = ("valid", "error", "pred_type", "pred_renamed", "renamed")
+
+
+class RecordsDataset:
+    """What score_records needs from a dataset, rebuilt from saved predictions (sample 0 rows)."""
+
+    def __init__(self, records: list[dict], split: str):
+        self.split = split
+        self.examples = [{"id": r["id"], "text": r["text"], "code": r["ref"], "diagram_type": r["diagram_type"],
+                          "source": r.get("source"), **({"code_renamed": r["ref_renamed"]}
+                                                        if r.get("ref_renamed") else {})}
+                         for r in records if r.get("sample", 0) == 0]
+
+    def __len__(self):
+        return len(self.examples)
+
+
+def rescore(eval_dir: str | Path, cfg: Config, *, validate: bool = True, judge: bool = False, yes: bool = False,
+            out: Callable[[str], None] = print) -> dict:
+    """Score an eval folder's predictions.jsonl again, without generating: e.g. predictions made on a GPU
+    machine without Node (--no-validate), scored where the validator is installed. Generation settings,
+    checkpoint info, loss and pipeline health come from the folder's metrics.json; ``cfg`` gives eval.*
+    (validator, judge). References are the saved ones (``ref``, ``ref_renamed``)."""
+    eval_dir = Path(eval_dir)
+    old = json.loads((eval_dir / "metrics.json").read_text(encoding="utf-8"))
+    with open(eval_dir / "predictions.jsonl", encoding="utf-8") as f:
+        records = [{k: v for k, v in json.loads(line).items() if k not in _SCORED_FIELDS} for line in f if line.strip()]
+    dataset = RecordsDataset(records, old["split"])
+    if len(records) != len(dataset) * max(1, old["generation"].get("n_samples", 1)):
+        raise ValueError(f"{eval_dir}: {len(records)} predictions for {len(dataset)} examples and "
+                         f"n_samples={old['generation'].get('n_samples')}")
+    from deep_mermaid.config import config_from_dict
+
+    cfg = config_from_dict({**config_to_dict(cfg), "generation": old["generation"]})
+    return score_records(records, cfg, dataset, out_dir=eval_dir, meta=old.get("checkpoint"),
+                         extra={k: old[k] for k in RESCORE_KEEP if k in old}, validate=validate, judge=judge,
+                         yes=yes, limit=old.get("limit"), out=out)
+
+
 def limit_dataset(dataset, cfg: Config, limit: Optional[int]):
     """The ``limit`` examples evaluate() scores, spread across types (the whole dataset when None)."""
     if limit is not None and limit < len(dataset):
@@ -266,6 +313,9 @@ def score_records(records: list[dict], cfg: Config, dataset, *, out_dir: str | P
         ref_valid = [v.valid for v in results[len(records):]]
 
     stored = [ex.get("code_renamed") for ex in dataset.examples]
+    for k, r in enumerate(records):  # kept so the predictions can be re-scored without the dataset (rescore)
+        if stored[k % n]:
+            r["ref_renamed"] = stored[k % n]
     todo = [i for i, s in enumerate(stored) if not s]  # references without a stored renamed version
     renamed = rename_codes([r["pred"] for r in records] + [refs[i] for i in todo], cfg.eval.validator_dir)
     rename = None
@@ -276,6 +326,8 @@ def score_records(records: list[dict], cfg: Config, dataset, *, out_dir: str | P
         refs_renamed = list(stored)
         for j, i in enumerate(todo):
             refs_renamed[i] = codes[len(records) + j]
+        for k, r in enumerate(records):
+            r["ref_renamed"] = refs_renamed[k % n]
         rename = rename_rates(ok[:len(records)], pred_valid, types * n_samples)
         rename["refs_renamed_here"] = len(todo)
 
@@ -306,8 +358,10 @@ def score_records(records: list[dict], cfg: Config, dataset, *, out_dir: str | P
         for r in records:
             f.write(json.dumps(r) + "\n")
     head = f"\n{dataset.split}: {n} examples"
-    if "loss" in metrics:
-        head += f"  loss {metrics['loss']:.4f}  ppl {metrics['ppl']:.2f}"
+    if metrics.get("loss") is not None:
+        head += f"  loss {metrics['loss']:.4f}"
+    if metrics.get("ppl") is not None:
+        head += f"  ppl {metrics['ppl']:.2f}"
     out(head)
     out(f"text metrics on {metrics['text_metrics_on']} code")
     out(format_table(metrics["metrics"]))

@@ -8,6 +8,10 @@
 
     # the full structure-aware model (plan 007): Part 1 -> Part 2, greedy by default (part2.temperature)
     python scripts/evaluate.py --part1 outputs/part1/<run>/best --part2 outputs/part2/<run>/best --no-judge
+    python scripts/evaluate.py --part1 <entity>/deep-mermaid/model-<run_id>:best --part2 ...   # W&B artifacts
+
+    # re-score saved predictions without generating (e.g. made on SageMaker with --no-validate)
+    python scripts/evaluate.py --score <eval dir> --no-judge
 
 Writes <run dir>/eval/<split>-<tag>/{predictions.jsonl, metrics.json, judgments.json} and,
 unless --no-wandb, puts the numbers into the training run's W&B summary. The full model
@@ -58,6 +62,10 @@ def main() -> int:
     ap.add_argument("--part2", default=None, help="full model: Part 2 best/ or run folder (with --part1)")
     ap.add_argument("--gold-type", action="store_true", help="full model: Part 1 conditions on the gold type "
                     "(debugging only; the reported setting uses the predicted type)")
+    ap.add_argument("--out-dir", type=Path, default=None, help="write here instead of the default eval folder")
+    ap.add_argument("--score", type=Path, default=None, metavar="EVAL_DIR",
+                    help="re-score an eval folder's predictions.jsonl without generating (e.g. predictions made "
+                         "on a GPU machine with --no-validate); overrides apply to configs/baseline.yaml's eval.*")
     ap.add_argument("--renamed-field", default="output_renamed",
                     help="dataset column with the renamed reference code (v7+); 'none' renames references here")
     ap.add_argument("overrides", nargs="*", help="dotted overrides, e.g. generation.temperature=0")
@@ -68,8 +76,21 @@ def main() -> int:
     from deep_mermaid.data import build_datasets, load_tokenizer
     from deep_mermaid.eval.mermaid_validity import ValidatorError
     from deep_mermaid.evaluation import (
-        eval_dir, evaluate, evaluate_pipeline, load_checkpoint, log_to_wandb, output_tag, wandb_prefix,
+        eval_dir, evaluate, evaluate_pipeline, load_checkpoint, log_to_wandb, output_tag, rescore, wandb_prefix,
     )
+
+    if args.score:
+        if args.ckpt or args.part1 or args.part2:
+            ap.error("--score re-scores saved predictions; it takes no checkpoint")
+        from deep_mermaid.config import load_config
+
+        try:
+            rescore(args.score, load_config("configs/baseline.yaml", args.overrides), validate=not args.no_validate,
+                    judge=not args.no_judge, yes=args.yes)
+        except ValidatorError as e:
+            print(f"\nMermaid validator unavailable: {e}\nInstall it (see README: Evaluation tools).")
+            return 2
+        return 0
 
     if bool(args.part1) != bool(args.part2):
         ap.error("--part1 and --part2 go together")
@@ -109,11 +130,11 @@ def main() -> int:
                   batch_size=args.batch_size, device=device)
     try:
         if pipeline is not None:
-            out_dir = pipeline_dir(pipeline.dir1, pipeline.dir2) / "eval" / f"{split}-{tag}"
+            out_dir = args.out_dir or pipeline_dir(pipeline.dir1, pipeline.dir2) / "eval" / f"{split}-{tag}"
             metrics = evaluate_pipeline(pipeline, cfg, dataset, tokenizer, out_dir=out_dir, gold_type=args.gold_type,
                                         **common)
         else:
-            out_dir = eval_dir(ckpt_dir, split, tag)
+            out_dir = args.out_dir or eval_dir(ckpt_dir, split, tag)
             metrics = evaluate(model, cfg, dataset, tokenizer, out_dir=out_dir, meta=meta, **common)
     except ValidatorError as e:
         print(f"\nMermaid validator unavailable: {e}\n"

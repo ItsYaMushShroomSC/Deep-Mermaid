@@ -118,6 +118,11 @@ python scripts/compare_runs.py --run baseline=outputs/baseline/<run>/eval/test-t
   - `metrics.json` counts both under `pipeline`, along with Part 1's type accuracy.
 - **Outputs:** written to `outputs/pipeline/<part1 run>+<part2 run>/eval/<split>-<tag>/`. Each prediction also stores its predicted graph (`graph`, `graph_status`) for later analysis (issue #21).
 - **W&B:** results go to a new run (job type `eval-pipeline`) that names both checkpoints.
+- **Checkpoint names:** `--ckpt`, `--part1` and `--part2` also take W&B artifact names (`<entity>/deep-mermaid/model-<run_id>:best`). The checkpoint is downloaded first.
+- **On a GPU machine without Node** (e.g. SageMaker):
+  - Generate with `--no-validate --out-dir <dir>`.
+  - Then score where Node is installed with `python scripts/evaluate.py --score <dir> --no-judge`. This re-scores the saved predictions without generating again.
+  - Step-by-step guide for the v10 comparison: [docs/handoff/structured-eval-sagemaker.md](docs/handoff/structured-eval-sagemaker.md), which uses `launch_sagemaker.py --entry sagemaker_eval_entry.py`.
 
 **Checking the judge against humans:**
 ```bash

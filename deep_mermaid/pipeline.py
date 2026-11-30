@@ -92,12 +92,13 @@ class StructuredPipeline:
     dir2: Path
 
     @classmethod
-    def load(cls, part1_ckpt: str | Path, part2_ckpt: str | Path, device=None) -> "StructuredPipeline":
+    def load(cls, part1_ckpt: str | Path, part2_ckpt: str | Path, device=None, api=None) -> "StructuredPipeline":
+        """Each checkpoint: a best/ folder, its run folder, or a W&B artifact reference
+        ("<entity>/<project>/model-<run_id>:best", downloaded first)."""
+        from deep_mermaid.evaluation import resolve_checkpoint
         from deep_mermaid.training.checkpoint import load_best
 
-        dirs = []
-        for p in (Path(part1_ckpt), Path(part2_ckpt)):
-            dirs.append(p / "best" if (p / "best").is_dir() else p)
+        dirs = [resolve_checkpoint(str(p), api=api) for p in (part1_ckpt, part2_ckpt)]
         m1, c1, meta1 = load_best(dirs[0], device=device)
         m2, c2, meta2 = load_best(dirs[1], device=device)
         return cls.join(m1, m2, c1, c2, meta1, meta2, dirs[0], dirs[1])

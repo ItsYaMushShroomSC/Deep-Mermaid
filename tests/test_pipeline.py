@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from types import SimpleNamespace
 
 from tests.conftest import FakeTokenizer
 from tests.test_graph_canonical import needs_node
@@ -223,3 +224,62 @@ def test_comparison_md():
     assert "Appendix" in md and "1.0 / 1.0" in md and "Warning" not in md
     runs["structured"]["ids"] = ["1", "3"]
     assert "Warning: the runs were not evaluated on the same examples" in comparison_md(runs, {})
+
+
+# --- handoff: W&B refs for the full model, re-scoring saved predictions -----------------------
+
+def test_pipeline_load_resolves_wandb_artifacts(tmp_path, monkeypatch):
+    calls = []
+
+    class Art:
+        def __init__(self, ref):
+            self.ref = ref
+
+        def download(self, root):
+            Path(root).mkdir(parents=True, exist_ok=True)
+            return root
+
+    api = SimpleNamespace(artifact=lambda ref, type: calls.append(ref) or Art(ref))
+    loaded = []
+    monkeypatch.setattr("deep_mermaid.training.checkpoint.load_best",
+                        lambda d, device=None: loaded.append(Path(d)) or (None, None, {}))
+    monkeypatch.setattr(StructuredPipeline, "join", classmethod(lambda cls, *a: a))
+    monkeypatch.chdir(tmp_path)
+    StructuredPipeline.load("team/dm/model-p1:best", "team/dm/model-p2:best", api=api)
+    assert calls == ["team/dm/model-p1:best", "team/dm/model-p2:best"]
+    assert [d.name for d in loaded] == ["team_dm_model-p1_best", "team_dm_model-p2_best"]
+
+
+@needs_node
+def test_rescore_reproduces_the_scores_without_the_dataset(tmp_path):
+    from deep_mermaid.evaluation import rescore
+
+    cfg = load_config("configs/baseline.yaml")
+    renamed_ref = canonicalize_ids([REF])[0].code
+    exs = [{"id": str(i), "text": "t", "code": REF, "code_renamed": renamed_ref, "diagram_type": t, "source": "s"}
+           for i, t in enumerate(["flowchart", "flowchart", "gantt"])]
+    recs = [{**{k: ex[k] for k in ("id", "text", "diagram_type", "source")}, "sample": 0, "ref": ex["code"], "pred": p}
+            for ex, p in zip(exs, [SAME, BROKEN, ""])]
+    # as on SageMaker: no validator, so validity is missing and text metrics are raw
+    gpu = score_records([dict(r) for r in recs], cfg, DS(exs), out_dir=tmp_path, validate=False, judge=False,
+                        extra={"pipeline": {"overall": {"n": 3}}, "loss": 1.5}, out=lambda s: None)
+    assert "validity" not in gpu["metrics"]["overall"]
+    again = rescore(tmp_path, cfg, out=lambda s: None)
+    full = score_records([dict(r) for r in recs], cfg, DS(exs), out_dir=tmp_path / "direct", judge=False,
+                         out=lambda s: None)
+    assert again["metrics"] == full["metrics"] and again["metrics_raw"] == full["metrics_raw"]
+    assert again["rename"] == full["rename"] and again["text_metrics_on"] == "renamed"
+    assert again["pipeline"] == {"overall": {"n": 3}} and again["loss"] == 1.5  # kept from the first scoring
+    saved = [json.loads(line) for line in open(tmp_path / "predictions.jsonl")]
+    assert saved[0]["ref_renamed"] == renamed_ref and "valid" in saved[0]
+
+
+def test_sagemaker_eval_jobs_are_wandb_refs():
+    import importlib
+
+    entry = importlib.import_module("sagemaker_eval_entry")
+    assert set(entry.JOBS) == {"baseline-v10", "part1-v10-r2", "part1-v10-combined", "part1-v10-combined2",
+                               "part1-v10-relnce"}
+    for name, args in entry.JOBS.items():
+        refs = [a for a in args if a.startswith("deep-mermer/deep-mermaid/model-")]
+        assert all(r.endswith(":best") for r in refs) and len(refs) == (1 if name.startswith("baseline") else 2)
