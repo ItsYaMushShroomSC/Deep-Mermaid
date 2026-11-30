@@ -85,7 +85,9 @@ python scripts/evaluate.py --limit 50 --no-judge --no-wandb # quick check
   - test loss/perplexity
   - syntax validity (and reference validity, the ceiling)
   - type accuracy, with a confusion table
-  - BLEU, chrF and exact match
+  - BLEU, chrF and exact match, on **renamed code**: every prediction goes through `canonicalize_ids` (IDs → `n0, n1, …`, styling and notes removed) and is compared with the dataset's renamed reference (`output_renamed`)
+    - Predictions that can't be renamed (mostly invalid code) are scored as written.
+    - `metrics.json` reports the rename rate under `rename`, and the raw-code numbers under `metrics_raw`.
   - the LLM judge's four 1–5 scores
 - **Outputs:** written to `<run>/eval/<split>-<tag>/`: `predictions.jsonl`, `metrics.json` and `judgments.json`. The tag encodes the decoding setup, e.g. `t1.0-s0`.
 - **Requirements:**
@@ -93,6 +95,34 @@ python scripts/evaluate.py --limit 50 --no-judge --no-wandb # quick check
   - The LLM judge runs behind its cost guard. Without Anthropic credentials it's skipped with a warning; add it later with `python scripts/judge.py --predictions <eval dir>/predictions.jsonl`.
 - **W&B:** results go into the **training run's W&B summary** as `test/*` keys, plus a `test/predictions` table. `--no-wandb` skips this.
 - **Multiple samples:** `generation.n_samples=k` averages metrics over k samples per prompt and records the spread.
+
+**Full structure-aware model vs. the baseline** ([plan 007](docs/plans/structured/007-pipeline-eval.md)):
+```bash
+# 1. both models on the same test rows, greedy
+python scripts/evaluate.py --ckpt outputs/baseline/<run>/best generation.temperature=0 --no-judge
+python scripts/evaluate.py --part1 outputs/part1/<run>/best --part2 outputs/part2/<run>/best --no-judge
+# 2. the blind v2 judge on both, in one batch
+python scripts/blind_judge.py --run baseline=outputs/baseline/<run>/eval/test-t0.0-s0/predictions.jsonl \
+    --run structured=outputs/pipeline/<p1>+<p2>/eval/test-t0.0-s0/predictions.jsonl \
+    --out-dir results/structured-vs-baseline/test
+# 3. one table
+python scripts/compare_runs.py --run baseline=outputs/baseline/<run>/eval/test-t0.0-s0 \
+    --run structured=outputs/pipeline/<p1>+<p2>/eval/test-t0.0-s0 \
+    --judge-dir results/structured-vs-baseline/test --out results/structured-vs-baseline/test/comparison.md
+```
+- **What `--part1/--part2` does:** Part 1 predicts a graph for each description, using its own predicted type (`--gold-type` is for debugging only). Part 2 renders that graph to code, greedy by default (`part2.temperature`).
+- **The checkpoints must fit together:** they need the same graph vocab and the same tokenizer, or the run stops with an error.
+- **Nothing is dropped:**
+  - Graphs over `part2.max_graph_len` are cut at that length.
+  - Graphs the renderer can't read become empty code, which scores as invalid.
+  - `metrics.json` counts both under `pipeline`, along with Part 1's type accuracy.
+- **Outputs:** written to `outputs/pipeline/<part1 run>+<part2 run>/eval/<split>-<tag>/`. Each prediction also stores its predicted graph (`graph`, `graph_status`) for later analysis (issue #21).
+- **W&B:** results go to a new run (job type `eval-pipeline`) that names both checkpoints.
+- **Checkpoint names:** `--ckpt`, `--part1` and `--part2` also take W&B artifact names (`<entity>/deep-mermaid/model-<run_id>:best`). The checkpoint is downloaded first.
+- **On a GPU machine without Node** (e.g. SageMaker):
+  - Generate with `--no-validate --out-dir <dir>`.
+  - Then score where Node is installed with `python scripts/evaluate.py --score <dir> --no-judge`. This re-scores the saved predictions without generating again.
+  - Step-by-step guide for the v10 comparison: [docs/handoff/structured-eval-sagemaker.md](docs/handoff/structured-eval-sagemaker.md), which uses `launch_sagemaker.py --entry sagemaker_eval_entry.py`.
 
 **Checking the judge against humans:**
 ```bash
@@ -154,9 +184,10 @@ deep_mermaid/
   modeling/         encoder, decoder, seq2seq                   (PR 3)
   eval/             metrics, Mermaid syntax validation, LLM judge (PR 4)
   training/         loop, val/generation eval, checkpoints, encoder cache (PR 5)
-  evaluation.py     final test-set evaluation (PR 6)
+  evaluation.py     final test-set evaluation (PR 6); renamed-code metrics (structured PR 7)
+  pipeline.py       full structure-aware model: Part 1 -> Part 2 (structured PR 7)
   graph/            graph schema, extraction, renderer, canonical order, vocab (structured PR 2)
-scripts/            train / evaluate / agreement / inspect / judge / graph entry points
+scripts/            train / evaluate / compare_runs / agreement / inspect / judge / graph entry points
 tools/              mermaid_validator (Node, pinned mermaid): validate.mjs, extract.mjs
 tests/              pytest suite
 docs/plans/         roadmap and per-PR plans

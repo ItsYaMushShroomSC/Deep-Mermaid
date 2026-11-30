@@ -102,7 +102,9 @@ def validate_source(source_dir):
 
     required_files = [
         "sagemaker_entry.py",
+        "sagemaker_eval_entry.py",
         "scripts/train.py",
+        "scripts/evaluate.py",
         "configs/baseline.yaml",
         "requirements.txt",
     ]
@@ -145,7 +147,21 @@ def validate_source(source_dir):
 # 4. Prepare and submit the training job
 # ============================================================
 
+def parse_args():
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Submit a SageMaker job for this repo.")
+    ap.add_argument("--entry", default="sagemaker_entry.py",
+                    help="entry point: sagemaker_entry.py (training, default) or "
+                         "sagemaker_eval_entry.py (test predictions, docs/handoff/structured-eval-sagemaker.md)")
+    ap.add_argument("--job-name", default="mermaid-gpu-smoke", help="SageMaker base job name")
+    ap.add_argument("--hp", action="append", default=[], metavar="KEY=VALUE",
+                    help="hyperparameter passed to the entry point as --KEY VALUE, e.g. --hp only=baseline-v10")
+    return ap.parse_args()
+
+
 def main():
+    args = parse_args()
     requirements_file = (
         PROJECT_DIR / "requirements-sagemaker.txt"
     )
@@ -201,7 +217,8 @@ def main():
         )
 
         estimator = PyTorch(
-            entry_point="sagemaker_entry.py",
+            entry_point=args.entry,
+            hyperparameters=dict(kv.split("=", 1) for kv in args.hp),
             source_dir=str(staged_dir),
             role=role,
 
@@ -219,7 +236,7 @@ def main():
             output_path=f"s3://{BUCKET}/outputs/",
 
             # Training job
-            base_job_name="mermaid-gpu-smoke",
+            base_job_name=args.job_name,
             max_run=28800,
 
             disable_profiler=True,
@@ -227,6 +244,7 @@ def main():
         )
 
         print("\nReady to submit:")
+        print(f"  Entry point: {args.entry}  (job name {args.job_name}, hyperparameters {args.hp or 'none'})")
         print(f"  GPU: {INSTANCE_TYPE}")
         print(f"  PyTorch: {FRAMEWORK_VERSION}")
         print(f"  Python: {PYTHON_VERSION}")
