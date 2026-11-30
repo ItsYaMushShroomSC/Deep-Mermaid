@@ -38,6 +38,17 @@ python scripts/judge.py --refs-as-preds --split val --limit 10 --mode sync
 
 Full runs default to the Message Batches API (half price, usually done within an hour) and cache every judgment in `outputs/judge_cache/`, so re-runs only pay for what changed. `pytest -m paid` runs the one live judge test (< 1¢).
 
+**Blind judge (v2), the one we report.** `scripts/blind_judge.py` never shows the judge the dataset reference. It sends the diagrams from both runs (reference and model) in one shuffled batch under opaque ids, so the judge can't tell which run a diagram came from. Each diagram gets three 1–5 scores:
+- `prompt_adherence` and `readability`, graded from the request + the diagram
+- `logical_coherence`, graded from the diagram alone
+
+Diagram type isn't judged. Empty diagrams score 1 without a call. Judgments are cached in `outputs/judge_cache_v2/` and keyed only on what the judge sees, so the same diagram from any run is judged once.
+
+```bash
+python scripts/blind_judge.py --predictions <eval dir>/predictions.jsonl --out-dir results/judge-v2/test --limit 14 --mode sync  # dry run
+python scripts/blind_judge.py --predictions <eval dir>/predictions.jsonl --out-dir results/judge-v2/test                       # full run
+```
+
 Inspect the dataset (drops, per-type split counts, token lengths, samples):
 
 ```bash
