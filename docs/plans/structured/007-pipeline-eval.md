@@ -120,19 +120,14 @@ descriptions ─► Part 1 (predict, threshold from its checkpoint) ─► Graph
 - Ablations (no type conditioning, N ∈ {48, 60, 80})
 - Changes to either model
 
-## Decisions (open, recommended option first)
-1. **Decoding settings for the comparison.** The renderer decodes greedily (PR 6, decision 3). The baseline's reported setting is temperature 1.0 (`REPORTED_TAG = t1.0-s0`). PR 6 says both are reported "at the same settings".
-   - **(a) Recommended:** headline = both greedy. Also report the baseline at t=1.0 in the appendix, so it stays comparable with earlier numbers. Part 1's graph decoding is deterministic either way.
-   - (b) Both at t=1.0: fair, but adds sampling noise to a model built to transcribe.
-   - (c) Each at its own default: not like-for-like.
-2. **Which judge.** **Decided (2026-11-30): the blind v2 judge**, the one we already used for `results/judge-v2/`, with both models judged in one batch (§4). v1 is not used.
-3. **Type conditioning for the headline.**
-   - **(a) Recommended:** Part 1's predicted type, the true end-to-end setting.
-   - (b) Gold type, which would hide type-head errors that the baseline has to pay for.
-4. **Cut and unserializable graphs.**
-   - **(a) Recommended:** keep them in the denominator. Cut graphs are rendered from their first 1,024 tokens. Unserializable graphs score as an empty (invalid) diagram. Both counts appear in the pipeline health table.
-   - (b) Drop them: this would make the full model look better than it is.
-5. **How to run the full model.**
-   - **(a) Recommended:** `--part1/--part2` on `evaluate.py`, so both models share one output layout and code path.
-   - (b) A separate `evaluate_pipeline.py` script.
-6. **One code PR** (~700 lines), as in the architecture table, or split the renamed metrics (steps 3–4) into a PR of their own that could land before 5e.
+## Decisions (all settled 2026-11-30; code in #49)
+1. **Decoding settings for the comparison: both models greedy.** The renderer decodes greedily (PR 6, decision 3); the baseline's earlier reported setting was temperature 1.0 (`REPORTED_TAG = t1.0-s0`). The headline compares both greedy. The baseline at t=1.0 goes in the appendix, so it stays comparable with earlier numbers. Part 1's graph decoding is deterministic either way.
+   - Rejected: both at t=1.0, which adds sampling noise to a model built to transcribe; or each at its own default, which isn't like-for-like.
+2. **Which judge: the blind v2 judge**, the one we already used for `results/judge-v2/`, with both models judged in one batch (§4). v1 is not used.
+3. **Type conditioning for the headline: Part 1's predicted type**, the true end-to-end setting. `--gold-type` is available for debugging only. Using the gold type would hide type-head errors that the baseline has to pay for.
+4. **Cut and unserializable graphs: kept in the denominator.**
+   - Cut graphs are rendered from their first 1,024 tokens.
+   - Unserializable graphs score as an empty (invalid) diagram.
+   - Both counts appear in the pipeline health table. Dropping them would make the full model look better than it is.
+5. **How to run the full model: `--part1/--part2` on `evaluate.py`**, so both models share one output layout and code path. No separate script.
+6. **One code PR** (~950 lines with tests), as in the architecture table.
