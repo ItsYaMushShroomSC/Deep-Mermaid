@@ -128,3 +128,20 @@ def test_every_bracket_table_shape_is_named():
                                   "asymmetric", "diamond", "hexagon", "lean_right", "lean_left", "trapezoid",
                                   "inv_trapezoid"}
     assert set(MINDMAP_BRACKETS) == {"square", "round", "circle", "cloud", "bang", "hexagon"}
+
+
+@pytest.mark.parametrize("graph", [
+    # state: two composites that contain each other, plus a self-containing state
+    Graph("stateDiagram", entities=[Entity("composite", "A"), Entity("composite", "B"), Entity("state", "C"),
+                                    Entity("state", "D")],
+          relations=[Relation(0, 1, "contains"), Relation(1, 0, "contains"), Relation(3, 3, "contains"),
+                     Relation(2, 3, "transition"), Relation(1, 2, "contains")]),
+    # sequence: two blocks that contain each other, and a message inside them
+    Graph("sequenceDiagram", entities=[Entity("participant", "P"), Entity("block", "x", {"block_type": "loop"}),
+                                       Entity("block", "y", {"block_type": "opt"}), Entity("message", "hi")],
+          relations=[Relation(1, 2, "contains"), Relation(2, 1, "contains"), Relation(2, 3, "contains"),
+                     Relation(3, 0, "from"), Relation(3, 0, "to")]),
+])
+def test_render_survives_containment_cycles(graph):
+    """A predicted graph can contain itself; rendering must still finish (it used to loop until out of memory)."""
+    assert isinstance(render(graph), str)
