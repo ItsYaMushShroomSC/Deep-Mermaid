@@ -165,6 +165,15 @@ class Part1Config:
     w_kind: float = 1.0
     w_attr: float = 1.0
     w_label_cos: float = 1.0
+    # label-embedding loss. cos: 1 - cos to the matched gold label. nce: contrastive, each matched slot's
+    # embedding must pick its own gold label out of every label in the batch (temperature label_tau),
+    # so predicting the average label no longer scores well.
+    label_loss: Literal["cos", "nce"] = "cos"
+    label_tau: float = 0.07
+    # relation labels. none: token loss only. nce: also a contrastive loss on a relation-label embedding
+    # of each gold relation's pair vector (same as label_loss=nce), so relations stop sharing one label.
+    rel_label_loss: Literal["none", "nce"] = "none"
+    w_rel_label: float = 1.0
     w_has_label: float = 1.0  # whether an entity / relation has a label (decides what decoding writes)
     w_text: float = 1.0
     w_rel: float = 1.0
@@ -175,6 +184,11 @@ class Part1Config:
     aux_weight: float = 1.0  # weight of each earlier decoder layer's slot losses (DETR: 1)
     label_cache_dir: str = "outputs/encoder_cache"
     exist_threshold: float = 0.5  # decoding keeps slots with p_exist above this
+    # decoding: a relation when P(any relation) > link_threshold (None: argmax over none + kinds)
+    link_threshold: Optional[float] = None
+    merge_duplicates: bool = False  # decoding: merge entities with the same kind and label
+    # decoding: an entity left with no relation gets its most likely one if P(any relation) > link_floor
+    link_floor: Optional[float] = None
     text_chunk: int = 512  # label-decoder rows per checkpointed chunk in the loss (bounds activation memory)
 
 

@@ -47,6 +47,7 @@ class GraphTarget:
     rel_text: list[tuple[int, int, list[int]]]  # (relation, field id, tokens) for labelled relations
     graph_attrs: dict[str, int]  # name -> id, IGNORE_INDEX when absent
     graph_text: list[tuple[int, list[int]]]  # (field id, tokens)
+    rel_labels: list[str] = field(default_factory=list)  # (m,) raw relation labels ("" = no label)
 
     @property
     def n_entities(self) -> int:
@@ -111,6 +112,7 @@ def build_target(graph: Graph, hv: HeadVocab, tokenize: Tokenize) -> GraphTarget
         graph_attrs={name: h.id(g.attrs[name]) if name in g.attrs else IGNORE_INDEX
                      for name, h in hv.graph_attrs.items()},
         graph_text=graph_text,
+        rel_labels=[r.label for r in g.relations],
     )
 
 
@@ -144,8 +146,8 @@ class GraphDataset(Dataset):
         return {**self.base[i], "target": self.targets[i]}
 
     def all_labels(self) -> list[str]:
-        """Every distinct non-empty entity label, for the label-embedding cache."""
-        return sorted({lbl for t in self.targets for lbl in t.labels if lbl})
+        """Every distinct non-empty entity and relation label, for the label-embedding cache."""
+        return sorted({lbl for t in self.targets for lbl in (*t.labels, *t.rel_labels) if lbl})
 
 
 # --- batching ------------------------------------------------------------------------
@@ -199,6 +201,7 @@ class GraphBatch:
     diagram_type: list[str] = field(default_factory=list)
     memory: Optional[torch.Tensor] = None  # (B, S, H) cached encoder states
     ent_label_emb: Optional[torch.Tensor] = None  # (E, H) frozen-encoder embedding of each gold label
+    rel_label_emb: Optional[torch.Tensor] = None  # (R, H) same, for relation labels (zero when unlabeled)
 
     def to(self, device, non_blocking: bool = False) -> "GraphBatch":
         def mv(v):
@@ -236,17 +239,25 @@ class GraphCollator:
             return torch.tensor([v for t in tg for v in get(t)], dtype=torch.long)
 
         labels = [lbl for t in tg for lbl in t.labels]
-        label_emb = None
+        label_emb = rel_label_emb = None
         if self.label_table is not None:
-            label_emb = torch.zeros((len(labels), self.label_table.shape[1]), dtype=self.label_table.dtype)
             missing = 0
-            for k, lbl in enumerate(labels):
-                if lbl:
-                    i = self.label_index.get(lbl)
-                    if i is None:  # not in the cache: a zero vector makes its cosine cost and loss constant
-                        missing += 1
-                    else:
-                        label_emb[k] = self.label_table[i]
+
+            def lookup(strings: list[str]) -> torch.Tensor:
+                nonlocal missing
+                out = torch.zeros((len(strings), self.label_table.shape[1]), dtype=self.label_table.dtype)
+                for k, lbl in enumerate(strings):
+                    if lbl:
+                        i = self.label_index.get(lbl)
+                        if i is None:  # not in the cache: a zero vector makes its cosine cost and loss constant
+                            missing += 1
+                        else:
+                            out[k] = self.label_table[i]
+                return out
+
+            label_emb = lookup(labels)
+            rel_strings = [lbl for t in tg for lbl in (t.rel_labels or [""] * len(t.rel_kind))]
+            rel_label_emb = lookup(rel_strings)
             if missing and not self._warned:
                 log.warning("%d gold label(s) in a batch have no cached embedding; their label-cosine terms "
                             "are skipped (build the label cache from every split you train or validate on)",
@@ -269,6 +280,7 @@ class GraphCollator:
             ent_attrs={n: cat(lambda t, n=n: t.ent_attrs[n]) for n in names_e},
             ent_has_label=torch.tensor([bool(x) for x in labels], dtype=torch.bool),
             ent_label_emb=label_emb,
+            rel_label_emb=rel_label_emb,
             rel_batch=torch.tensor([b for b, t in enumerate(tg) for _ in t.rel_kind], dtype=torch.long),
             rel_src=cat(lambda t: t.rel_src), rel_tgt=cat(lambda t: t.rel_tgt), rel_kind=cat(lambda t: t.rel_kind),
             rel_attrs={n: cat(lambda t, n=n: t.rel_attrs[n]) for n in names_r},

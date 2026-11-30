@@ -21,7 +21,32 @@ from deep_mermaid.contracts import IGNORE_INDEX
 
 # Every loss part the criterion can report. Some are absent from a batch (no matched slots or no
 # labels), so averages are taken per part over the batches that had it.
-PART_KEYS = ("exist", "kind", "attr", "has_label", "label_cos", "rel", "rel_attr", "graph_attr", "text", "type")
+PART_KEYS = ("exist", "kind", "attr", "has_label", "label_cos", "label_nce", "rel", "rel_attr", "rel_label_nce",
+             "graph_attr", "text", "type")
+SAME_LABEL_COS = 1 - 1e-4  # gold embeddings this close are the same label (they come from one table row)
+
+
+def label_nce(pred: torch.Tensor, gold: torch.Tensor, tau: float) -> torch.Tensor:
+    """Contrastive label loss: each row of ``pred`` must pick its own row of ``gold`` out of all rows.
+
+    pred, gold: (E, H) L2-normalized, row i of pred matched to row i of gold. Rows of gold with the
+    same label (repeated labels in a batch) all count as the right answer, so a label that appears
+    twice is never pushed away from itself. Mean of -log p(own label).
+
+    Computed in float32 with autocast off: under bf16 a label's similarity with itself can round
+    below SAME_LABEL_COS, which would leave a row with no right answer and an infinite loss. Rows
+    whose gold embedding is zero (label missing from the cache) are left out.
+    """
+    with torch.autocast(device_type=pred.device.type, enabled=False):
+        pred, gold = pred.float(), gold.float()
+        ok = gold.norm(dim=-1) > 0.5
+        if not bool(ok.any()):
+            return pred.sum() * 0.0
+        pred, gold = pred[ok], gold[ok]
+        logits = pred @ gold.T / tau  # (E, E)
+        pos = (gold @ gold.T) >= SAME_LABEL_COS
+        pos |= torch.eye(len(gold), dtype=torch.bool, device=gold.device)  # always its own right answer
+        return (torch.logsumexp(logits, -1) - torch.logsumexp(logits.masked_fill(~pos, float("-inf")), -1)).mean()
 
 
 @dataclass
@@ -104,6 +129,10 @@ class Part1Criterion:
         # detached tensors, not floats: no CPU-GPU sync per step (the loop calls .item() at log time)
         logged = {k: v.detach() for k, v in parts.items()}
         logged.update(text=text.detach(), type=typ.detach())
+        if "label_nce" in parts:  # still report the cosine (logged only, not in the loss) so runs compare
+            sel = batch.ent_has_label
+            pred = so.label_emb[m.batch[sel], m.slot[sel]].detach()
+            logged["label_cos"] = (1 - (pred * batch.ent_label_emb[sel].to(pred)).sum(-1)).mean()
         return total, logged
 
     # ---------------------------------------------------------------- per layer
@@ -132,11 +161,20 @@ class Part1Criterion:
             if batch.ent_label_emb is not None and bool(batch.ent_has_label.any()):
                 sel = batch.ent_has_label
                 pred = so.label_emb[m.batch[sel], m.slot[sel]]
-                parts["label_cos"] = cfg.w_label_cos * (1 - (pred * batch.ent_label_emb[sel].to(pred)).sum(-1)).mean()
+                gold = batch.ent_label_emb[sel].to(pred)
+                if cfg.label_loss == "nce":
+                    parts["label_nce"] = cfg.w_label_cos * label_nce(pred, gold, cfg.label_tau)
+                else:
+                    parts["label_cos"] = cfg.w_label_cos * (1 - (pred * gold).sum(-1)).mean()
 
         rel, rel_attr, rel_label, pair_vecs = self.relation_losses(model, so, batch, m)
         parts["rel"] = cfg.w_rel * rel
         parts["rel_attr"] = cfg.w_rel_attr * rel_attr
+        if model.rel_label_emb_head is not None and batch.rel_label_emb is not None \
+                and bool(batch.rel_has_label.any()):
+            sel = batch.rel_has_label
+            pred = F.normalize(model.rel_label_emb_head(pair_vecs[sel]).float(), dim=-1)
+            parts["rel_label_nce"] = cfg.w_rel_label * label_nce(pred, batch.rel_label_emb[sel], cfg.label_tau)
         parts["has_label"] = parts.get("has_label", zero) + cfg.w_has_label * rel_label
         g = [x for n, lg in so.graph_attrs.items() if (x := _ce(lg, batch.graph_attrs[n])) is not None]
         parts["graph_attr"] = cfg.w_graph_attr * sum(g, zero)

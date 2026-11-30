@@ -80,6 +80,8 @@ class StructuralPredictor(nn.Module):
         self.pair_mlp = nn.Sequential(nn.Linear(3 * d, d), nn.GELU(), nn.Linear(d, d), nn.LayerNorm(d))
         self.rel_kind_head = nn.Linear(d, len(hv.relation_kind))
         self.rel_has_label_head = nn.Linear(d, 1)
+        # only with rel_label_loss=nce, so checkpoints trained without it load unchanged
+        self.rel_label_emb_head = nn.Linear(d, hidden_size) if cfg.rel_label_loss == "nce" else None
         self.rel_attr_heads = nn.ModuleDict({n: nn.Linear(d, len(h)) for n, h in hv.relation_attrs.items()})
         self.label_decoder = LabelDecoder(vocab_size, len(hv.fields), d, cfg.label_layers, cfg.n_heads, cfg.d_ff,
                                           cfg.dropout, cfg.label_max_positions)
