@@ -1,5 +1,11 @@
-# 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 my own api
-"""SageMaker entry point for Deep Mermaid training."""
+"""SageMaker entry point for Deep Mermaid training.
+
+Which run it starts is set by launch_sagemaker.py through environment variables:
+  DM_CONFIG    configs/baseline.yaml (default), configs/part1.yaml or configs/part2.yaml
+  DM_OVERFIT   N for an `--overfit N` sanity check; empty for a full run
+  DM_RUN_NAME  W&B run name (default: the config's name)
+  DM_OVERRIDES space-separated KEY=VALUE config overrides (optional)
+"""
 
 import os
 import runpy
@@ -36,35 +42,33 @@ root = Path(__file__).resolve().parent
 os.chdir(root)
 sys.path.insert(0, str(root))
 
+config = os.environ.get("DM_CONFIG") or "configs/baseline.yaml"
+overfit = os.environ.get("DM_OVERFIT", "").strip()
+part = Path(config).stem  # baseline | part1 | part2
+run_name = os.environ.get("DM_RUN_NAME") or (f"{part}-overfit{overfit}" if overfit else part)
 
+sys.argv = ["scripts/train.py", "--config", config]
+if overfit:
+    sys.argv += ["--overfit", overfit]
 
-sys.argv = [
-    "scripts/train.py",
-
-    # Full baseline training
-    "train.max_steps=10000",
-    "train.batch_size=16",
-    "train.grad_accum=1",
-    "train.mixed_precision=bf16",
-    "train.cache_encoder=true",
-
-    # Evaluation
-    "train.eval_every=500",
-    "train.gen_eval_every=2000",
-    "train.gen_eval_samples=200",
-
+# Training length, batch size, precision, encoder cache and the eval schedule come from
+# the config (and from --overfit's own settings), so they aren't repeated here.
+sys.argv += [
     # W&B team workspace
     "train.log_with=wandb",
     "wandb.entity=deep-mermer",
     "wandb.project=deep-mermaid",
-    "wandb.run_name=baseline-v1",
-    "wandb.log_model=true",
+    f"wandb.run_name={run_name}",
+    f"wandb.log_model={'false' if overfit else 'true'}",  # no artifacts for sanity checks
 
-    # Checkpoints
-    "output_dir=/opt/ml/model/baseline",
+    # Checkpoints and caches
+    f"output_dir=/opt/ml/model/{part}",
     "train.encoder_cache_dir=/opt/ml/cache/encoder_cache",
 ]
+if part == "part1":
+    sys.argv.append("part1.label_cache_dir=/opt/ml/cache/encoder_cache")
+# Experiment overrides from `launch_sagemaker.py --set KEY=VALUE` (last, so they win).
+sys.argv += os.environ.get("DM_OVERRIDES", "").split()
 
-
-
+print("Running:", " ".join(sys.argv), flush=True)
 runpy.run_path("scripts/train.py", run_name="__main__")
