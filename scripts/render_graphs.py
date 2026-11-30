@@ -38,10 +38,11 @@ def main() -> int:
     import torch
 
     from deep_mermaid.data import build_datasets, load_tokenizer
+    from deep_mermaid.data.graph_inputs import qwen_tokenize
     from deep_mermaid.graph.schema import Graph
-    from deep_mermaid.pipeline import CUT, UNSERIALIZABLE, render_graphs
+    from deep_mermaid.graph.serialize import SerializeError
     from deep_mermaid.training.checkpoint import load_best
-    from deep_mermaid.training.part2_eval import format_render_table, merge_rule, rule_reference, score
+    from deep_mermaid.training.part2_eval import format_render_table, render_texts, rule_reference, merge_rule, score
     from scripts.evaluate import pick_device
 
     best = args.ckpt / "best" if (args.ckpt / "best").is_dir() else args.ckpt
@@ -62,14 +63,36 @@ def main() -> int:
     if args.limit is not None:
         inputs, refs = inputs[: args.limit], (refs[: args.limit] if refs else None)
 
+    tokenize, cap = qwen_tokenize(tok), cfg.part2.max_graph_len
+    items, failed, cut = [], [], 0
+    for k, (_, _, g) in enumerate(inputs):
+        try:
+            ids, slots = model.gt.serialize(g, tokenize)
+        except SerializeError as e:  # e.g. a predicted type the vocab doesn't know
+            logging.warning("graph %d can't be serialized: %s", k, e)
+            failed.append(k)
+            ids, slots = [model.gt.id("type", model.hv.types[0])], [0]
+        if len(ids) > cap:
+            cut += 1
+            ids, slots = ids[:cap], slots[:cap]
+        items.append({"src_ids": ids, "src_slots": slots})
+
+    class Items:  # what render_texts needs from a dataset
+        specials = model.specials
+
+        def __getitem__(self, i):
+            return items[i]
+
     temp = cfg.part2.temperature if args.temperature is None else args.temperature
-    cap = cfg.part2.max_graph_len
-    graphs = [g for _, _, g in inputs]
-    codes, status = render_graphs(model, graphs, tok, max_len=cap, temperature=temp, top_p=cfg.generation.top_p,
-                                  max_new_tokens=cfg.generation.max_new_tokens,
-                                  generator=torch.Generator().manual_seed(cfg.generation.seed), device=device,
-                                  batch_size=args.batch_size)
-    failed, cut = status.count(UNSERIALIZABLE), status.count(CUT)
+    gen = torch.Generator().manual_seed(cfg.generation.seed)
+    codes = []
+    for start in range(0, len(items), args.batch_size):
+        idx = list(range(start, min(start + args.batch_size, len(items))))
+        codes += render_texts(model, Items(), idx, tok, temperature=temp, top_p=cfg.generation.top_p,
+                              max_new_tokens=cfg.generation.max_new_tokens, generator=gen, device=device)
+        logging.info("rendered %d / %d", len(codes), len(items))
+    for k in failed:
+        codes[k] = ""
 
     stem = args.graphs.stem if args.graphs else f"{args.split}-gold"
     out = args.out or best.parent / "renders" / f"{stem}.jsonl"
@@ -78,7 +101,7 @@ def main() -> int:
         for (id_, t, g), code in zip(inputs, codes):
             f.write(json.dumps({"id": id_, "diagram_type": t, "graph_type": g.diagram_type, "code": code},
                                ensure_ascii=False) + "\n")
-    print(f"wrote {len(codes)} renders to {out} ({failed} not serializable, {cut} cut at {cap} tokens)")
+    print(f"wrote {len(codes)} renders to {out} ({len(failed)} not serializable, {cut} cut at {cap} tokens)")
 
     if refs is not None:
         types, golds = [t for _, t, _ in inputs], [g for _, _, g in inputs]

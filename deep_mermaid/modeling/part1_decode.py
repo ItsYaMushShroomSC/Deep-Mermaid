@@ -118,35 +118,6 @@ def predict(model, batch, tokenizer, eos_id: int, pad_id: int, threshold: float 
         model.train(was)
 
 
-@torch.no_grad()
-def predict_dataset(model, dataset, tokenizer, *, threshold: float = 0.5, gold_type: bool = False,
-                    batch_size: int = 32, device=None, limit: Optional[int] = None,
-                    log_every: Optional[int] = None) -> list[Prediction]:
-    """Predicted graph for every row of ``dataset`` (a MermaidDataset), in dataset order (plan 007, step 1).
-
-    ``gold_type``: condition on each row's gold diagram type instead of the type head's prediction.
-    """
-    import logging
-
-    device = device or next(model.parameters()).device
-    sp, hv = dataset.specials, model.hv
-    n = len(dataset) if limit is None else min(limit, len(dataset))
-    preds: list[Prediction] = []
-    for k, start in enumerate(range(0, n, batch_size)):
-        idx = list(range(start, min(start + batch_size, n)))
-        batch = source_batch([dataset[i] for i in idx], sp.pad_id).to(device)
-        type_ids = None
-        if gold_type:
-            unknown = {dataset.examples[i]["diagram_type"] for i in idx} - set(hv.types)
-            if unknown:
-                raise ValueError(f"gold type {sorted(unknown)} not in the checkpoint's vocab {hv.types}")
-            type_ids = torch.tensor([hv.type_id(dataset.examples[i]["diagram_type"]) for i in idx], device=device)
-        preds += predict(model, batch, tokenizer, sp.eos_id, sp.pad_id, threshold, type_ids)
-        if log_every and (k + 1) % log_every == 0:
-            logging.getLogger(__name__).info("predicted %d / %d graphs", len(preds), n)
-    return preds
-
-
 def _value(head, logits: torch.Tensor):
     return head.values[int(logits.argmax())]
 
