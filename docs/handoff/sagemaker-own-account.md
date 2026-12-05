@@ -52,7 +52,7 @@ python launch_sagemaker.py --config configs/ablations/a1_desc.yaml \
 - **If one run in a chain fails,** the runs after it still start. The job is marked Failed only if every run failed, because SageMaker uploads the outputs only for a job that succeeds. Check `runs.json` in the output, or the `Summary:` line at the end of the log, to see which runs worked.
 
 - **Logs:** SageMaker AI → Training → Training jobs → your job → *View logs*. W&B gets the same numbers live.
-- **Checkpoints:** `s3://<bucket>/checkpoints/` (synced during the run) and the W&B model artifact (`wandb.log_model`).
-- **W&B project:** runs go to your W&B account's default entity. To use the team's, pass `--set wandb.entity=<team>`.
+- **Checkpoints:** uploaded to W&B as model artifacts during full runs (`wandb.log_model`), and in `s3://<bucket>/outputs/<job name>/output/model.tar.gz` when the job ends.
+- **W&B workspace:** runs go to the team workspace `deep-mermer`, project `deep-mermaid`. Your W&B key's account must be a member. To log to your own account instead, pass `--set wandb.entity=<your username>`.
 - **Without `DM_BUCKET`:** the launcher stops with a message when you're outside the team account, so a job never writes to the wrong bucket.
 - **Cost:** a training job is billed only while it runs. `ml.g5.xlarge` costs roughly $1–1.5 an hour; check the SageMaker pricing page for your region. The space itself can stay a small CPU instance.
