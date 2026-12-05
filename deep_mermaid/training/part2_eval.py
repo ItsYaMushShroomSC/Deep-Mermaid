@@ -34,13 +34,16 @@ PCT = {"validity", "exact_match", "faithful", *(f"rule_{k}" for k in RULE_KEYS)}
 def render_texts(model, dataset, idx: list[int], tokenizer, *, temperature: float, top_p: Optional[float],
                  max_new_tokens: int, generator: Optional[torch.Generator], device,
                  batch_size: int = GEN_BATCH_SIZE) -> list[str]:
-    """Generated code for ``dataset[idx]`` (a RenderDataset, or any items with src_ids/src_slots), in order."""
+    """Generated code for ``dataset[idx]`` (a RenderDataset, or any items with src_ids/src_slots, plus
+    desc_ids for a renderer that reads the description), in order."""
     collate = RenderCollator(dataset.specials)
     out = []
     for start in range(0, len(idx), batch_size):
         items = [dataset[i] for i in idx[start:start + batch_size]]
         src_ids, src_slots, src_mask = (t.to(device) for t in collate.sources(items))
-        ids = model.generate(src_ids, src_slots, src_mask, temperature=temperature, top_p=top_p,
+        desc_ids, desc_mask, desc_memory = (None if t is None else t.to(device) for t in collate.descriptions(items))
+        ids = model.generate(src_ids, src_slots, src_mask, desc_ids=desc_ids, desc_mask=desc_mask,
+                             desc_memory=desc_memory, temperature=temperature, top_p=top_p,
                              max_new_tokens=max_new_tokens, generator=generator)
         out += [normalize_code(tokenizer.decode(row, skip_special_tokens=True)) for row in ids]
     return out

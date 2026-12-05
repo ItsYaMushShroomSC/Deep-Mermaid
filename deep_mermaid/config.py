@@ -190,6 +190,8 @@ class Part1Config:
     # decoding: an entity left with no relation gets its most likely one if P(any relation) > link_floor
     link_floor: Optional[float] = None
     text_chunk: int = 512  # label-decoder rows per checkpointed chunk in the loss (bounds activation memory)
+    # ablation A3 (plan 008): false -> no pair head, no relation losses, decoding writes no relations
+    predict_relations: bool = True
 
 
 @dataclass
@@ -204,6 +206,10 @@ class Part2Config:
     max_slots: int = 60  # entity slots <n0>..<n59>, as many as Part 1 has
     vocab_path: str = "deep_mermaid/graph/vocab.yaml"
     temperature: float = 0.0  # decoding default (decision 3): greedy
+    # ablations (plan 008). use_description: the decoder also cross-attends to the frozen Qwen description
+    # states (A1, A3). drop_relations: the input graph has its relations removed (A3).
+    use_description: bool = False
+    drop_relations: bool = False
 
 
 @dataclass
@@ -366,11 +372,24 @@ def config_from_dict(data: dict, overrides: list[str] | None = None) -> Config:
 
 
 def load_config(path: str | Path, overrides: list[str] | None = None) -> Config:
+    return config_from_dict(_load_yaml(Path(path)), overrides)
+
+
+def _load_yaml(path: Path, seen: tuple = ()) -> dict:
+    """A config file's mapping. ``base: <file>`` (relative to this file) loads that file first and
+    puts this one's values on top, so an ablation config lists only what it changes (plan 008)."""
+    if path.resolve() in seen:
+        raise ConfigError(f"{path}: base configs form a cycle")
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
     if not isinstance(data, dict):
         raise ConfigError(f"{path}: top level must be a mapping")
-    return config_from_dict(data, overrides)
+    base = data.pop("base", None)
+    if base is None:
+        return data
+    tree = _load_yaml(path.parent / base, seen + (path.resolve(),))
+    _deep_update(tree, data)
+    return tree
 
 
 def config_to_dict(cfg: Any) -> dict:

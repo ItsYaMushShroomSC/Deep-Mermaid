@@ -10,6 +10,11 @@
     python scripts/evaluate.py --part1 outputs/part1/<run>/best --part2 outputs/part2/<run>/best --no-judge
     python scripts/evaluate.py --part1 <entity>/deep-mermaid/model-<run_id>:best --part2 ...   # W&B artifacts
 
+    # ablations (plan 008): rule-based renderer (A2), gold graphs (A2 upper bound), type-only graphs (A1 check)
+    python scripts/evaluate.py --part1 outputs/part1/<run>/best --part2 rule --no-judge
+    python scripts/evaluate.py --part1 ... --part2 rule --graphs gold --no-judge
+    python scripts/evaluate.py --part1 ... --part2 outputs/part2/<a1 run>/best --graphs empty --no-judge
+
     # re-score saved predictions without generating (e.g. made on SageMaker with --no-validate)
     python scripts/evaluate.py --score <eval dir> --no-judge
 
@@ -59,7 +64,11 @@ def main() -> int:
     ap.add_argument("--no-validate", action="store_true", help="skip Mermaid validity (no Node needed)")
     ap.add_argument("--yes", action="store_true", help="run the judge even if its projected cost is above the limit")
     ap.add_argument("--part1", default=None, help="full model: Part 1 best/ or run folder (with --part2)")
-    ap.add_argument("--part2", default=None, help="full model: Part 2 best/ or run folder (with --part1)")
+    ap.add_argument("--part2", default=None, help="full model: Part 2 best/ or run folder (with --part1); "
+                    "'rule' draws graphs with the rule-based renderer instead (ablation A2)")
+    ap.add_argument("--graphs", choices=["predicted", "gold", "empty"], default="predicted",
+                    help="full model: render Part 1's graphs (default), the gold graphs, or graphs with only "
+                         "the diagram type (plan 008)")
     ap.add_argument("--gold-type", action="store_true", help="full model: Part 1 conditions on the gold type "
                     "(debugging only; the reported setting uses the predicted type)")
     ap.add_argument("--out-dir", type=Path, default=None, help="write here instead of the default eval folder")
@@ -98,6 +107,8 @@ def main() -> int:
         ap.error("--ckpt is the baseline; the full model takes --part1 and --part2")
     if args.gold_type and not args.part1:
         ap.error("--gold-type is for the full model (--part1/--part2)")
+    if args.graphs != "predicted" and not args.part1:
+        ap.error("--graphs is for the full model (--part1/--part2)")
     device = pick_device()
     pipeline = None
     if args.part1:
@@ -122,7 +133,8 @@ def main() -> int:
         for spec in cfg.data.datasets:
             spec.renamed_code_field = spec.renamed_code_field or args.renamed_field
     split = args.split or cfg.eval.split
-    tag = output_tag(cfg.generation, args.limit) + ("-goldtype" if args.gold_type else "")
+    tag = (output_tag(cfg.generation, args.limit) + ("-goldtype" if args.gold_type else "")
+           + ("" if args.graphs == "predicted" else f"-{args.graphs}graphs"))
 
     tokenizer = load_tokenizer(cfg.model)
     dataset = build_datasets(cfg, tokenizer)[split]
@@ -132,7 +144,7 @@ def main() -> int:
         if pipeline is not None:
             out_dir = args.out_dir or pipeline_dir(pipeline.dir1, pipeline.dir2) / "eval" / f"{split}-{tag}"
             metrics = evaluate_pipeline(pipeline, cfg, dataset, tokenizer, out_dir=out_dir, gold_type=args.gold_type,
-                                        **common)
+                                        graphs=args.graphs, **common)
         else:
             out_dir = args.out_dir or eval_dir(ckpt_dir, split, tag)
             metrics = evaluate(model, cfg, dataset, tokenizer, out_dir=out_dir, meta=meta, **common)

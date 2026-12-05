@@ -252,7 +252,7 @@ def _decode(model, out, tokenizer, eos_id: int, pad_id: int, threshold: float,
 
         rels = []
         n = len(kept)
-        if n:
+        if n and model.cfg.predict_relations:
             si, sj = kept.repeat_interleave(n), kept.repeat(n)
             pv = model.pair_vectors(so.q[b, si], so.q[b, sj])
             tid = out.type_ids[b].repeat(n * n)

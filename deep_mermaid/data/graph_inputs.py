@@ -4,6 +4,10 @@
 baseline and Part 1 keep. It also drops rows whose graph is over
 ``max_graph_len`` tokens or whose renamed code is over ``max_tgt_len`` (renaming
 can make code longer). ``base_pos`` maps a base index to its position here.
+
+Ablations (plan 008): ``drop_relations`` serializes each graph without its relations (A3);
+``use_description`` also keeps the description's token ids (``desc_ids``) and, when the
+base dataset carries cached encoder states, those states (``desc_memory``) (A1, A3).
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass, fields
+from typing import Optional
 
 import torch
 from torch.utils.data import Dataset
@@ -28,7 +33,8 @@ class RenderDataError(ValueError):
 
 
 class RenderDataset(Dataset):
-    def __init__(self, base, gt: GraphTokens, tokenizer, max_graph_len: int, max_tgt_len: int):
+    def __init__(self, base, gt: GraphTokens, tokenizer, max_graph_len: int, max_tgt_len: int,
+                 drop_relations: bool = False, use_description: bool = False):
         self.specials, self.split = base.specials, base.split
         tokenize = qwen_tokenize(tokenizer)
         self.examples, self._items, self.base_pos = [], [], {}
@@ -37,7 +43,8 @@ class RenderDataset(Dataset):
             if not ex.get("graph") or not ex.get("code_renamed"):
                 raise RenderDataError(f"example {ex['id']} needs graph and code_renamed; set the dataset's "
                                       "graph_field and renamed_code_field")
-            src, slots = gt.serialize(Graph.from_json(ex["graph"]), tokenize)
+            g = Graph.from_json(ex["graph"])
+            src, slots = gt.serialize(g.without_relations() if drop_relations else g, tokenize)
             tgt = encode_target(tokenizer, ex["code_renamed"])
             if len(src) > max_graph_len:
                 self.drops["overlong_graph"] += 1
@@ -47,8 +54,13 @@ class RenderDataset(Dataset):
                 continue
             self.base_pos[i] = len(self._items)
             self.examples.append(ex)
-            self._items.append({"src_ids": src, "src_slots": slots, "tgt_ids": tgt,
-                                "diagram_type": ex["diagram_type"]})
+            item = {"src_ids": src, "src_slots": slots, "tgt_ids": tgt, "diagram_type": ex["diagram_type"]}
+            if use_description:
+                b = base[i]
+                item["desc_ids"] = b["src_ids"]
+                if "memory" in b:
+                    item["desc_memory"] = b["memory"]
+            self._items.append(item)
         if any(self.drops.values()):
             log.log(logging.WARNING if self.split in ("val", "test") else logging.INFO,
                     "%s: renderer dropped %s of %d rows", self.split, self.drops, len(base.examples))
@@ -79,6 +91,10 @@ class RenderBatch:
     tgt_in: torch.Tensor  # (B, T) [BOS] + code
     labels: torch.Tensor  # (B, T) code + [EOS], padded with IGNORE_INDEX
     diagram_type: list[str]
+    # description (ablations A1/A3 only): Qwen ids, mask, and cached encoder states when there are any
+    desc_ids: Optional[torch.Tensor] = None  # (B, L)
+    desc_mask: Optional[torch.Tensor] = None  # (B, L)
+    desc_memory: Optional[torch.Tensor] = None  # (B, L, H)
 
     def to(self, device, non_blocking: bool = False) -> "RenderBatch":
         return RenderBatch(**{f.name: (v.to(device, non_blocking=non_blocking) if torch.is_tensor(v) else v)
@@ -104,6 +120,15 @@ class RenderCollator:
             src_mask[b, :n] = 1
         return src_ids, src_slots, src_mask
 
+    def descriptions(self, items: list[dict]) -> tuple[Optional[torch.Tensor], ...]:
+        """(desc_ids, desc_mask, desc_memory) for items with ``desc_ids``, else three Nones."""
+        if "desc_ids" not in items[0]:
+            return None, None, None
+        from deep_mermaid.data.collate import pad_sources
+
+        return pad_sources([{"src_ids": it["desc_ids"], **({"memory": it["desc_memory"]} if "desc_memory" in it
+                                                              else {})} for it in items], self.s.pad_id)
+
     def __call__(self, items: list[dict]) -> RenderBatch:
         B = len(items)
         T = max(len(it["tgt_ids"]) for it in items) + 1
@@ -114,4 +139,5 @@ class RenderCollator:
             tgt_in[b, : len(tgt) + 1] = torch.tensor([self.s.bos_id, *tgt], dtype=torch.long)
             labels[b, : len(tgt) + 1] = torch.tensor([*tgt, self.s.eos_id], dtype=torch.long)
         src_ids, src_slots, src_mask = self.sources(items)
-        return RenderBatch(src_ids, src_slots, src_mask, tgt_in, labels, [it["diagram_type"] for it in items])
+        return RenderBatch(src_ids, src_slots, src_mask, tgt_in, labels, [it["diagram_type"] for it in items],
+                           *self.descriptions(items))

@@ -135,6 +135,8 @@ def graph_check(model, dataset, idx: list[int], tokenizer, threshold: float, dev
                                            link_floor=link_floor)]
     examples = [dataset.examples[i] for i in idx]
     golds = [Graph.from_json(ex["graph"]) for ex in examples]
+    if not model.cfg.predict_relations:  # ablation A3: the model predicts entities only
+        golds = [g.without_relations() for g in golds]
     metrics = graph_metrics(preds, golds, model.hv.raw)
 
     def drawn(g: Graph) -> str:
