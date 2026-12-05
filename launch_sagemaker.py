@@ -106,7 +106,9 @@ def validate_source(source_dir):
 
     required_files = [
         "sagemaker_entry.py",
+        "sagemaker_eval_entry.py",
         "scripts/train.py",
+        "scripts/evaluate.py",
         "configs/baseline.yaml",
         "requirements.txt",
     ]
@@ -167,6 +169,12 @@ def parse_args():
     ap.add_argument("--run-name", default=None, help="W&B run name (default: e.g. part2-overfit32)")
     ap.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                     help="config override passed to train.py, e.g. --set part1.no_object_weight=0.5 (repeatable)")
+    ap.add_argument("--entry", default="sagemaker_entry.py",
+                    help="entry point: sagemaker_entry.py (training, default) or "
+                         "sagemaker_eval_entry.py (test predictions, docs/handoff/structured-eval-sagemaker.md)")
+    ap.add_argument("--job-name", default=None, help="SageMaker base job name (default: mermaid-<run name>)")
+    ap.add_argument("--hp", action="append", default=[], metavar="KEY=VALUE",
+                    help="hyperparameter passed to the entry point as --KEY VALUE, e.g. --hp only=baseline-v10")
     args = ap.parse_args()
     bad = [o for o in args.overrides if "=" not in o or " " in o]
     if bad:
@@ -183,7 +191,7 @@ def main():
     import re
 
     # SageMaker job names: letters, digits and hyphens.
-    job_base = re.sub(r"[^A-Za-z0-9-]+", "-", f"mermaid-{args.run_name}")[:40].strip("-")
+    job_base = re.sub(r"[^A-Za-z0-9-]+", "-", args.job_name or f"mermaid-{args.run_name}")[:40].strip("-")
 
     requirements_file = (
         PROJECT_DIR / "requirements-sagemaker.txt"
@@ -248,7 +256,8 @@ def main():
         }
 
         estimator = PyTorch(
-            entry_point="sagemaker_entry.py",
+            entry_point=args.entry,
+            hyperparameters=dict(kv.split("=", 1) for kv in args.hp),
             source_dir=str(staged_dir),
             role=role,
 
@@ -275,6 +284,7 @@ def main():
         )
 
         print("\nReady to submit:")
+        print(f"  Entry point: {args.entry}  (hyperparameters {args.hp or 'none'})")
         print(f"  Run: {args.config}"
               + (f" --overfit {args.overfit}" if args.overfit else " (full run)")
               + f", W&B name {args.run_name}")

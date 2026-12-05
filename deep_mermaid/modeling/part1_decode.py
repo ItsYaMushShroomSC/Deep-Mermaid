@@ -187,6 +187,38 @@ def _add_floor_links(kind_ids: torch.Tensor, p_link: torch.Tensor, best_kind: to
     return kind_ids
 
 
+@torch.no_grad()
+def predict_dataset(model, dataset, tokenizer, *, threshold: float = 0.5, gold_type: bool = False,
+                    batch_size: int = 32, device=None, limit: Optional[int] = None,
+                    log_every: Optional[int] = None, link_threshold: Optional[float] = None,
+                    merge_duplicates: bool = False, link_floor: Optional[float] = None) -> list[Prediction]:
+    """Predicted graph for every row of ``dataset`` (a MermaidDataset), in dataset order (plan 007, step 1).
+
+    ``gold_type``: condition on each row's gold diagram type instead of the type head's prediction.
+    ``link_threshold`` / ``merge_duplicates`` / ``link_floor``: passed to ``predict``.
+    """
+    import logging
+
+    device = device or next(model.parameters()).device
+    sp, hv = dataset.specials, model.hv
+    n = len(dataset) if limit is None else min(limit, len(dataset))
+    preds: list[Prediction] = []
+    for k, start in enumerate(range(0, n, batch_size)):
+        idx = list(range(start, min(start + batch_size, n)))
+        batch = source_batch([dataset[i] for i in idx], sp.pad_id).to(device)
+        type_ids = None
+        if gold_type:
+            unknown = {dataset.examples[i]["diagram_type"] for i in idx} - set(hv.types)
+            if unknown:
+                raise ValueError(f"gold type {sorted(unknown)} not in the checkpoint's vocab {hv.types}")
+            type_ids = torch.tensor([hv.type_id(dataset.examples[i]["diagram_type"]) for i in idx], device=device)
+        preds += predict(model, batch, tokenizer, sp.eos_id, sp.pad_id, threshold, type_ids,
+                         link_threshold=link_threshold, merge_duplicates=merge_duplicates, link_floor=link_floor)
+        if log_every and (k + 1) % log_every == 0:
+            logging.getLogger(__name__).info("predicted %d / %d graphs", len(preds), n)
+    return preds
+
+
 def _value(head, logits: torch.Tensor):
     return head.values[int(logits.argmax())]
 

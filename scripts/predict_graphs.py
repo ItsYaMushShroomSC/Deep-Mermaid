@@ -35,11 +35,9 @@ def main() -> int:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-    import torch
-
     from deep_mermaid.data import build_datasets, load_tokenizer
     from deep_mermaid.graph.schema import Graph
-    from deep_mermaid.modeling.part1_decode import predict, source_batch
+    from deep_mermaid.modeling.part1_decode import predict_dataset
     from deep_mermaid.training.checkpoint import load_best
     from deep_mermaid.training.part1_eval import format_graph_table, graph_metrics
     from scripts.evaluate import pick_device
@@ -59,27 +57,20 @@ def main() -> int:
     tok = load_tokenizer(cfg.model)
     ds = build_datasets(cfg, tok)[args.split]
     n = len(ds) if args.limit is None else min(args.limit, len(ds))
-    sp, hv = ds.specials, model.hv
 
-    rows, preds = [], []
-    for start in range(0, n, args.batch_size):
-        idx = list(range(start, min(start + args.batch_size, n)))
-        batch = source_batch([ds[i] for i in idx], sp.pad_id).to(device)
-        type_ids = None
-        if args.gold_type:
-            unknown = {ds.examples[i]["diagram_type"] for i in idx} - set(hv.types)
-            if unknown:
-                raise SystemExit(f"--gold-type: {sorted(unknown)} not in the checkpoint's vocab {hv.types}")
-            type_ids = torch.tensor([hv.type_id(ds.examples[i]["diagram_type"]) for i in idx], device=device)
-        for i, p in zip(idx, predict(model, batch, tok, sp.eos_id, sp.pad_id, cfg.part1.exist_threshold, type_ids,
-                                     link_threshold=cfg.part1.link_threshold,
-                                     merge_duplicates=cfg.part1.merge_duplicates,
-                                     link_floor=cfg.part1.link_floor)):
-            ex = ds.examples[i]
-            preds.append(p.graph)
-            rows.append({"id": ex["id"], "diagram_type": ex["diagram_type"], "pred_type": p.graph.diagram_type,
-                         "graph": p.graph.to_json(), "exist_probs": [round(x, 4) for x in p.exist_probs]})
-        logging.info("predicted %d / %d", len(rows), n)
+    try:
+        preds = predict_dataset(model, ds, tok, threshold=cfg.part1.exist_threshold, gold_type=args.gold_type,
+                                batch_size=args.batch_size, device=device, limit=n, log_every=10,
+                                link_threshold=cfg.part1.link_threshold,
+                                merge_duplicates=cfg.part1.merge_duplicates, link_floor=cfg.part1.link_floor)
+    except ValueError as e:  # a gold type the checkpoint's vocab doesn't know
+        raise SystemExit(f"--gold-type: {e}")
+    rows = []
+    for i, p in enumerate(preds):
+        ex = ds.examples[i]
+        rows.append({"id": ex["id"], "diagram_type": ex["diagram_type"], "pred_type": p.graph.diagram_type,
+                     "graph": p.graph.to_json(), "exist_probs": [round(x, 4) for x in p.exist_probs]})
+    preds = [p.graph for p in preds]
 
     out = args.out or best.parent / "predictions" / f"{args.split}-graphs{'-goldtype' if args.gold_type else ''}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -90,7 +81,7 @@ def main() -> int:
 
     golds = [ds.examples[i].get("graph") for i in range(n)]
     if all(golds):
-        print(format_graph_table(graph_metrics(preds, [Graph.from_json(g) for g in golds], hv.raw)))
+        print(format_graph_table(graph_metrics(preds, [Graph.from_json(g) for g in golds], model.hv.raw)))
     return 0
 
 
