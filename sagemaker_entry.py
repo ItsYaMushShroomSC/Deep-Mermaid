@@ -15,7 +15,7 @@ from pathlib import Path
 import boto3
 
 # 1. Retrieve Hugging Face token from AWS Secrets Manager
-secrets = boto3.client("secretsmanager", region_name="us-east-2")
+secrets = boto3.client("secretsmanager", region_name=os.environ.get("DM_REGION", "us-east-2"))
 
 response = secrets.get_secret_value(
     SecretId="mermaid/huggingface-token"

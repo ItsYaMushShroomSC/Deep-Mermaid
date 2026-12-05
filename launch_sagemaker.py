@@ -1,4 +1,5 @@
 
+import os
 from pathlib import Path
 import boto3
 import shutil
@@ -13,10 +14,15 @@ from sagemaker import image_uris
 # 1. AWS configuration
 # ============================================================
 
-REGION = "us-east-2"
-BUCKET = "mermaid-training-445416042968-us-east-2-an"
+# The team account's values are the defaults. To train in another AWS account, set
+#   DM_REGION, DM_BUCKET, DM_ROLE (role name or full ARN) and optionally DM_INSTANCE_TYPE
+# (see docs/handoff/sagemaker-own-account.md).
+TEAM_ACCOUNT = "445416042968"
+REGION = os.environ.get("DM_REGION", "us-east-2")
+BUCKET = os.environ.get("DM_BUCKET", "mermaid-training-445416042968-us-east-2-an")
+ROLE = os.environ.get("DM_ROLE", "SageMakerMermaidTrainingRole")
 
-INSTANCE_TYPE = "ml.g5.xlarge"
+INSTANCE_TYPE = os.environ.get("DM_INSTANCE_TYPE", "ml.g5.xlarge")
 FRAMEWORK_VERSION = "2.7.1"
 PYTHON_VERSION = "py312"
 
@@ -25,10 +31,11 @@ PROJECT_DIR = Path(__file__).resolve().parent
 boto_session = boto3.Session(region_name=REGION)
 account = boto_session.client("sts").get_caller_identity()["Account"]
 
-role = (
-    f"arn:aws:iam::{account}:role/"
-    "SageMakerMermaidTrainingRole"
-)
+if account != TEAM_ACCOUNT and "DM_BUCKET" not in os.environ:
+    raise SystemExit(f"AWS account {account} is not the team account: set DM_BUCKET (and DM_ROLE, DM_REGION) "
+                     "to your own bucket and role; see docs/handoff/sagemaker-own-account.md")
+
+role = ROLE if ROLE.startswith("arn:") else f"arn:aws:iam::{account}:role/{ROLE}"
 
 sm_session = Session(boto_session=boto_session)
 
@@ -253,6 +260,7 @@ def main():
             "DM_OVERFIT": str(args.overfit or ""),
             "DM_RUN_NAME": args.run_name,
             "DM_OVERRIDES": " ".join(args.overrides),
+            "DM_REGION": REGION,  # where the entry point reads the HF / W&B secrets
         }
 
         estimator = PyTorch(
