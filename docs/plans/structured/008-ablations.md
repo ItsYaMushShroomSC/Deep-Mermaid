@@ -95,8 +95,8 @@ Same as PR 7 for every run:
 - Training Part 2 on Part 1's predicted graphs.
 - Changes to the baseline.
 
-## Decisions (to settle in review)
-1. **A1/A3 renderer training input: gold graphs (recommended)** vs. Part 1's predicted graphs on train. Gold matches M, so A1 vs M changes one thing. Risk: on clean gold graphs the renderer may learn to ignore the description, which understates A1's gain. The empty-graph check catches the opposite failure; a predicted-graph variant can follow if A1 shows a small gain.
-2. **A3 drops all relations (recommended)** vs. keeping structural ones (`contains`, `next`, `order`, message links). Dropping all is the clean "no connectivity" test. Keeping structural ones answers a narrower question ("do *semantic* edges help?") and needs a per-type list.
-3. **One seed per run (recommended)** vs. 3 seeds. 3 seeds triples the 3 training runs. With one seed, call differences under ~1 BLEU / ~2 pts validity "no clear effect".
-4. **Memory as concat + segment embedding (recommended)** vs. a second cross-attention block per decoder layer. Concat needs no decoder or KV-cache changes; a second block is closer to "two sources" but touches the cached decoding code.
+## Decisions (all settled 2026-12-05, recommended options)
+1. **A1/A3 renderer training input: gold graphs.** Rejected: Part 1's predicted graphs on train. Gold matches M, so A1 vs M changes one thing. Risk: on clean gold graphs the renderer may learn to ignore the description, which understates A1's gain. The empty-graph check catches the opposite failure; a predicted-graph variant can follow if A1 shows a small gain.
+2. **A3 drops all relations.** Rejected: keeping structural ones (`contains`, `next`, `order`, message links). Dropping all is the clean "no connectivity" test. Keeping structural ones answers a narrower question ("do *semantic* edges help?") and needs a per-type list.
+3. **One seed per run.** Rejected: 3 seeds. 3 seeds triples the 3 training runs. With one seed, call differences under ~1 BLEU / ~2 pts validity "no clear effect".
+4. **Memory as concat + segment embedding.** Rejected: a second cross-attention block per decoder layer. Concat needs no decoder or KV-cache changes; a second block is closer to "two sources" but touches the cached decoding code.
