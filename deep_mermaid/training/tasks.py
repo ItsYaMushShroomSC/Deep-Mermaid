@@ -130,7 +130,10 @@ class Part1Task:
     def gen_check(self, model, idx: list[int], overfit: bool, device) -> tuple[dict, list[dict]]:
         from deep_mermaid.training.part1_eval import graph_check
 
-        return graph_check(model, self.gen_dataset, idx, self.tokenizer, self.cfg.part1.exist_threshold, device)
+        p1 = self.cfg.part1
+        return graph_check(model, self.gen_dataset, idx, self.tokenizer, p1.exist_threshold, device,
+                           link_threshold=p1.link_threshold, merge_duplicates=p1.merge_duplicates,
+                           link_floor=p1.link_floor)
 
     def format(self, metrics: dict) -> str:
         from deep_mermaid.training.part1_eval import format_graph_table

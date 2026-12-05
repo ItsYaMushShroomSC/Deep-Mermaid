@@ -72,6 +72,10 @@ def ignore_files(directory, names):
         "outputs",
         "node_modules",
     }
+    # Top-level data/ only (local dataset builds; training downloads from Hugging Face).
+    # deep_mermaid/data/ is a code package and must stay.
+    if Path(directory).resolve() == PROJECT_DIR and "data" in names:
+        ignored.add("data")
 
     excluded_suffixes = {
         ".pt",
@@ -150,18 +154,45 @@ def validate_source(source_dir):
 def parse_args():
     import argparse
 
-    ap = argparse.ArgumentParser(description="Submit a SageMaker job for this repo.")
+    ap = argparse.ArgumentParser(
+        description="Submit a training job: the baseline by default, or Part 1 / Part 2.",
+        epilog="examples:\n"
+               "  python launch_sagemaker.py                                   # full baseline\n"
+               "  python launch_sagemaker.py --config configs/part2.yaml --overfit 32\n"
+               "  python launch_sagemaker.py --config configs/part1.yaml       # full Part 1",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument("--config", default="configs/baseline.yaml",
+                    help="configs/baseline.yaml | configs/part1.yaml | configs/part2.yaml")
+    ap.add_argument("--overfit", type=int, default=None, metavar="N",
+                    help="run `train.py --overfit N` (sanity check) instead of a full run")
+    ap.add_argument("--run-name", default=None, help="W&B run name (default: e.g. part2-overfit32)")
+    ap.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
+                    help="config override passed to train.py, e.g. --set part1.no_object_weight=0.5 (repeatable)")
     ap.add_argument("--entry", default="sagemaker_entry.py",
                     help="entry point: sagemaker_entry.py (training, default) or "
                          "sagemaker_eval_entry.py (test predictions, docs/handoff/structured-eval-sagemaker.md)")
-    ap.add_argument("--job-name", default="mermaid-gpu-smoke", help="SageMaker base job name")
+    ap.add_argument("--job-name", default=None, help="SageMaker base job name (default: mermaid-<run name>)")
     ap.add_argument("--hp", action="append", default=[], metavar="KEY=VALUE",
                     help="hyperparameter passed to the entry point as --KEY VALUE, e.g. --hp only=baseline-v10")
-    return ap.parse_args()
+    args = ap.parse_args()
+    bad = [o for o in args.overrides if "=" not in o or " " in o]
+    if bad:
+        raise SystemExit(f"--set needs KEY=VALUE without spaces: {bad}")
+    if not (PROJECT_DIR / args.config).is_file():
+        raise SystemExit(f"no such config: {args.config}")
+    part = Path(args.config).stem
+    args.run_name = args.run_name or (f"{part}-overfit{args.overfit}" if args.overfit else part)
+    return args
 
 
 def main():
     args = parse_args()
+    import re
+
+    # SageMaker job names: letters, digits and hyphens.
+    job_base = re.sub(r"[^A-Za-z0-9-]+", "-", args.job_name or f"mermaid-{args.run_name}")[:40].strip("-")
+
     requirements_file = (
         PROJECT_DIR / "requirements-sagemaker.txt"
     )
@@ -213,8 +244,16 @@ def main():
 
         checkpoint_uri = (
             f"s3://{BUCKET}/checkpoints/"
-            f"gpu-smoke-{run_id}/"
+            f"{job_base}-{run_id}/"
         )
+
+        # Which run sagemaker_entry.py starts.
+        environment = {
+            "DM_CONFIG": args.config,
+            "DM_OVERFIT": str(args.overfit or ""),
+            "DM_RUN_NAME": args.run_name,
+            "DM_OVERRIDES": " ".join(args.overrides),
+        }
 
         estimator = PyTorch(
             entry_point=args.entry,
@@ -236,7 +275,8 @@ def main():
             output_path=f"s3://{BUCKET}/outputs/",
 
             # Training job
-            base_job_name=args.job_name,
+            base_job_name=job_base,
+            environment=environment,
             max_run=28800,
 
             disable_profiler=True,
@@ -244,7 +284,12 @@ def main():
         )
 
         print("\nReady to submit:")
-        print(f"  Entry point: {args.entry}  (job name {args.job_name}, hyperparameters {args.hp or 'none'})")
+        print(f"  Entry point: {args.entry}  (hyperparameters {args.hp or 'none'})")
+        print(f"  Run: {args.config}"
+              + (f" --overfit {args.overfit}" if args.overfit else " (full run)")
+              + f", W&B name {args.run_name}")
+        if args.overrides:
+            print(f"  Overrides: {' '.join(args.overrides)}")
         print(f"  GPU: {INSTANCE_TYPE}")
         print(f"  PyTorch: {FRAMEWORK_VERSION}")
         print(f"  Python: {PYTHON_VERSION}")

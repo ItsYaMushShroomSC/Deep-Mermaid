@@ -142,7 +142,10 @@ class StructuredPipeline:
         device = device or next(self.part1.parameters()).device
         thr = self.cfg1.part1.exist_threshold if threshold is None else threshold
         preds = predict_dataset(self.part1, dataset, tokenizer, threshold=thr, gold_type=gold_type,
-                                batch_size=batch_size, device=device, log_every=10)
+                                batch_size=batch_size, device=device, log_every=10,
+                                link_threshold=self.cfg1.part1.link_threshold,
+                                merge_duplicates=self.cfg1.part1.merge_duplicates,
+                                link_floor=self.cfg1.part1.link_floor)
         graphs = [p.graph for p in preds]
         log.info("Part 1: %d graphs", len(graphs))
         items = serialize_graphs(self.part2, graphs, qwen_tokenize(tokenizer), self.cfg2.part2.max_graph_len)

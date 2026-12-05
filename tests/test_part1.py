@@ -436,3 +436,162 @@ def test_label_fields_are_fixed_by_the_saved_vocab(hv):
     assert HeadVocab.from_vocab(raw).raw["label_fields"] == raw["label_fields"]
     with pytest.raises(ValueError, match="not in this vocab's label_fields"):
         HeadVocab.from_vocab({**hv.raw, "label_fields": ["label", "relation_label"]})
+
+
+# ---------------------------------------------------------------- contrastive label loss (label_loss=nce)
+
+def _unit(x):
+    return torch.nn.functional.normalize(x, dim=-1)
+
+
+def test_label_nce_rewards_the_right_label_not_the_average():
+    from deep_mermaid.training.part1_loss import label_nce
+
+    gold = _unit(torch.randn(8, HIDDEN, generator=torch.Generator().manual_seed(0)))
+    perfect = label_nce(gold, gold, tau=0.07)
+    average = label_nce(_unit(gold.mean(0, keepdim=True)).expand(8, -1), gold, tau=0.07)
+    assert perfect.item() < 0.1
+    assert average.item() > 0.5 * torch.log(torch.tensor(8.0)).item()  # can't tell the labels apart
+    assert average > perfect
+
+
+def test_label_nce_repeated_labels_are_not_negatives():
+    """Two gold entities with the same label: predicting it exactly costs nothing, not log 2."""
+    from deep_mermaid.training.part1_loss import label_nce
+
+    g = _unit(torch.randn(4, HIDDEN, generator=torch.Generator().manual_seed(1)))
+    gold = torch.cat([g, g[:1]])  # label 0 appears twice
+    assert label_nce(gold, gold, tau=0.07).item() < 0.1
+
+
+def test_nce_criterion_parts_logging_and_backprop(hv):
+    its = items(hv)
+    table, index = label_table(its)
+    b = GraphCollator(SPECIALS, table, index)(its)
+    model = tiny_model(hv, label_loss="nce")
+    out = model(b, type_ids=b.type_ids, criterion=Part1Criterion(model.cfg))
+    assert torch.isfinite(out.loss)
+    assert "label_nce" in out.parts and "label_cos" in out.parts  # label_cos: logged only, for comparison
+    cos_only = model(b, type_ids=b.type_ids, criterion=Part1Criterion(tiny_cfg())).parts
+    assert "label_nce" not in cos_only
+    out.loss.backward()
+    assert model.label_emb_head.weight.grad.abs().sum() > 0
+
+
+def test_label_nce_is_finite_under_bf16_autocast():
+    """Under bf16 a label's similarity with itself can round below SAME_LABEL_COS; it must still count."""
+    from deep_mermaid.training.part1_loss import label_nce
+
+    gold = _unit(torch.randn(64, 1024, generator=torch.Generator().manual_seed(2)))
+    pred = _unit(gold + 0.3 * torch.randn(64, 1024, generator=torch.Generator().manual_seed(3)))
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        loss = label_nce(pred, gold, tau=0.07)
+    assert torch.isfinite(loss), loss
+
+
+def test_label_nce_skips_labels_without_an_embedding():
+    """A label missing from the cache has a zero gold vector: it must be left out, not make the loss inf."""
+    from deep_mermaid.training.part1_loss import label_nce
+
+    gold = _unit(torch.randn(5, HIDDEN, generator=torch.Generator().manual_seed(4)))
+    gold[2] = 0.0
+    loss = label_nce(gold.clone(), gold, tau=0.07)
+    assert torch.isfinite(loss) and loss.item() < 0.1
+    assert label_nce(torch.zeros(3, HIDDEN), torch.zeros(3, HIDDEN), tau=0.07).item() == 0.0
+
+
+# ---------------------------------------------------------------- decoding options
+
+def test_merge_duplicate_entities():
+    from deep_mermaid.modeling.part1_decode import merge_duplicate_entities
+
+    g = Graph("sequenceDiagram", {}, [
+        Entity("participant", "Idle"), Entity("participant", " Idle  "),  # same after normalize_label
+        Entity("participant", "B"), Entity("message", "OK"), Entity("message", "OK"),
+        Entity("participant", ""), Entity("participant", ""),           # unlabeled: never merged
+    ], [
+        Relation(0, 2, "contains"), Relation(1, 2, "contains"),   # the same once merged
+        Relation(0, 1, "contains"),                               # self-loop only through the merge
+        Relation(2, 2, "contains"),                               # a real self-loop stays
+        Relation(3, 0, "from"), Relation(4, 1, "from"),           # messages stay two
+    ])
+    m, probs = merge_duplicate_entities(g, [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3])
+    assert [e.label for e in m.entities] == ["Idle", "B", "OK", "OK", "", ""]
+    assert probs == [0.9, 0.7, 0.6, 0.5, 0.4, 0.3]
+    assert [(r.src, r.tgt, r.kind) for r in m.relations] == [
+        (0, 1, "contains"), (1, 1, "contains"), (2, 0, "from"), (3, 0, "from")]
+
+
+def test_decoding_options_on_the_learned_graphs(trained):
+    from deep_mermaid.graph.schema import graphs_equal
+    from deep_mermaid.graph.vocab import apply_vocab
+    from deep_mermaid.modeling.part1_decode import predict
+
+    model, b, tok, _ = trained
+    args = (model, b, tok, SPECIALS.eos_id, SPECIALS.pad_id)
+    for p, make in zip(predict(*args, merge_duplicates=True, link_threshold=0.5), GRAPHS):  # a confident model
+        assert graphs_equal(p.graph, apply_vocab(make(), model.hv.raw))[0], make.__name__
+        assert len(p.exist_probs) == len(p.graph.entities)
+    assert all(not p.graph.relations for p in predict(*args, link_threshold=1.0))
+    every = predict(*args, link_threshold=0.0)
+    assert all(len(p.graph.relations) == len(p.graph.entities) ** 2 for p in every if p.graph.entities)
+
+
+# ---------------------------------------------------------------- relation labels: contrastive loss, floor, metrics
+
+def test_collator_gives_relation_label_embeddings(hv):
+    its = items(hv)
+    labels = sorted({lbl for it in its for lbl in (*it["target"].labels, *it["target"].rel_labels) if lbl})
+    table = _unit(torch.randn(len(labels), HIDDEN, generator=torch.Generator().manual_seed(5)))
+    b = GraphCollator(SPECIALS, table, {s: i for i, s in enumerate(labels)})(its)
+    assert b.rel_label_emb.shape == (len(b.rel_kind), HIDDEN)
+    norms = b.rel_label_emb.norm(dim=-1)
+    assert torch.allclose(norms[b.rel_has_label], torch.ones(int(b.rel_has_label.sum())))
+    assert (norms[~b.rel_has_label] == 0).all()
+
+
+def test_rel_label_nce_part_and_backprop(hv):
+    its = items(hv)
+    labels = sorted({lbl for it in its for lbl in (*it["target"].labels, *it["target"].rel_labels) if lbl})
+    table = _unit(torch.randn(len(labels), HIDDEN, generator=torch.Generator().manual_seed(5)))
+    b = GraphCollator(SPECIALS, table, {s: i for i, s in enumerate(labels)})(its)
+    assert bool(b.rel_has_label.any())
+    off = tiny_model(hv)
+    assert off.rel_label_emb_head is None
+    assert "rel_label_nce" not in off(b, type_ids=b.type_ids, criterion=Part1Criterion(off.cfg)).parts
+    model = tiny_model(hv, rel_label_loss="nce")
+    out = model(b, type_ids=b.type_ids, criterion=Part1Criterion(model.cfg))
+    assert torch.isfinite(out.parts["rel_label_nce"])
+    out.loss.backward()
+    assert model.rel_label_emb_head.weight.grad.abs().sum() > 0
+
+
+def test_link_floor_connects_every_entity(trained):
+    from deep_mermaid.modeling.part1_decode import predict
+
+    model, b, tok, _ = trained
+    args = (model, b, tok, SPECIALS.eos_id, SPECIALS.pad_id)
+    for p in predict(*args, link_threshold=1.0, link_floor=0.0):  # no relation passes, the floor adds them
+        g = p.graph
+        touched = {r.src for r in g.relations} | {r.tgt for r in g.relations}
+        if len(g.entities) > 1:
+            assert touched == set(range(len(g.entities)))
+            assert all(r.src != r.tgt for r in g.relations)
+    assert all(not p.graph.relations for p in predict(*args, link_threshold=1.0, link_floor=1.0))
+
+
+def test_relation_label_metrics(hv):
+    from deep_mermaid.training.part1_eval import graph_metrics
+
+    gold = flowchart()
+    labeled = [r for r in gold.relations]
+    for k, r in enumerate(labeled):
+        r.label = f"step {k}"
+    pred = flowchart()
+    for r in pred.relations:
+        r.label = "step 0"  # every relation right by ends, every label the same
+    m = graph_metrics([pred], [gold], hv.raw)["overall"]
+    n = len(gold.relations)
+    assert m["relation_f1"] == 1.0
+    assert m["rel_label_acc"] == pytest.approx(1 / n)
+    assert m["rel_label_repeat"] == pytest.approx((n - 1) / n)

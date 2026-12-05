@@ -48,11 +48,11 @@ def main() -> int:
     if cfg.model.arch != "part1":
         raise SystemExit(f"{best} is a {cfg.model.arch} checkpoint, not Part 1")
     if args.overrides:  # the model is already built from the checkpoint: only these can still change anything
-        bad = [o for o in args.overrides
-               if not (o.startswith("data.") or o.split("=", 1)[0] == "part1.exist_threshold")]
+        decode_keys = {"part1.exist_threshold", "part1.link_threshold", "part1.merge_duplicates", "part1.link_floor"}
+        bad = [o for o in args.overrides if not (o.startswith("data.") or o.split("=", 1)[0] in decode_keys)]
         if bad:
             raise SystemExit(f"overrides {bad} would be ignored: the model comes from {best}; "
-                             "only data.* and part1.exist_threshold can be overridden")
+                             f"only data.* and {', '.join(sorted(decode_keys))} can be overridden")
         cfg = config_from_dict(config_to_dict(cfg), args.overrides)
     tok = load_tokenizer(cfg.model)
     ds = build_datasets(cfg, tok)[args.split]
@@ -60,7 +60,9 @@ def main() -> int:
 
     try:
         preds = predict_dataset(model, ds, tok, threshold=cfg.part1.exist_threshold, gold_type=args.gold_type,
-                                batch_size=args.batch_size, device=device, limit=n, log_every=10)
+                                batch_size=args.batch_size, device=device, limit=n, log_every=10,
+                                link_threshold=cfg.part1.link_threshold,
+                                merge_duplicates=cfg.part1.merge_duplicates, link_floor=cfg.part1.link_floor)
     except ValueError as e:  # a gold type the checkpoint's vocab doesn't know
         raise SystemExit(f"--gold-type: {e}")
     rows = []

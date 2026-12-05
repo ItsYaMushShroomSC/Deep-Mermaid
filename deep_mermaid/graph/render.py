@@ -92,12 +92,31 @@ def render_flowchart(g: Graph) -> str:
 _PLAIN_STATE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def _break_cycles(parent: dict[int, int]) -> dict[int, int]:
+    """Drop each `contains` edge that closes a cycle, so walking up from any entity ends.
+
+    Gold graphs have no cycles, but a predicted graph can (A contains B, B contains A),
+    and an unchecked walk up then loops forever while its list grows.
+    """
+    parent = dict(parent)
+    for start in sorted(parent):
+        path, seen, i = [], set(), start
+        while i in parent and i not in seen:
+            path.append(i)
+            seen.add(i)
+            i = parent[i]
+        if i in seen:
+            del parent[path[-1]]  # the edge path[-1] -> i closes the cycle
+    return parent
+
+
 def render_state(g: Graph) -> str:
     n = len(g.entities)
     parent: dict[int, int] = {}
     for r in g.relations:
         if r.kind == "contains" and r.tgt not in parent:
             parent[r.tgt] = r.src
+    parent = _break_cycles(parent)
 
     # Plain states are written under their label; everything else as n{i}.
     names: dict[int, str] = {}
@@ -264,7 +283,7 @@ def render_sequence(g: Graph) -> str:
     n = len(g.entities)
     parts = [i for i in range(n) if g.entities[i].kind in ("participant", "actor")]
     msgs = [i for i in range(n) if g.entities[i].kind == "message"]
-    parent = {r.tgt: r.src for r in g.relations if r.kind == "contains"}
+    parent = _break_cycles({r.tgt: r.src for r in g.relations if r.kind == "contains"})
     ends: dict[int, dict[str, int]] = {}
     for r in g.relations:
         if r.kind in ("from", "to", "self"):
