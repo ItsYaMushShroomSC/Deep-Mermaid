@@ -166,11 +166,14 @@ def parse_args():
         epilog="examples:\n"
                "  python launch_sagemaker.py                                   # full baseline\n"
                "  python launch_sagemaker.py --config configs/part2.yaml --overfit 32\n"
-               "  python launch_sagemaker.py --config configs/part1.yaml       # full Part 1",
+               "  python launch_sagemaker.py --config configs/part1.yaml       # full Part 1\n"
+               "  python launch_sagemaker.py --config configs/ablations/a1_desc.yaml configs/ablations/a3_part1_noedge.yaml\n"
+               "                                                               # several runs, one after another, in one job",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("--config", default="configs/baseline.yaml",
-                    help="configs/baseline.yaml | configs/part1.yaml | configs/part2.yaml")
+    ap.add_argument("--config", nargs="+", default=["configs/baseline.yaml"],
+                    help="configs/baseline.yaml | configs/part1.yaml | configs/part2.yaml | configs/ablations/*.yaml; "
+                         "several configs train one after another in the same job (8 h of max run time each)")
     ap.add_argument("--overfit", type=int, default=None, metavar="N",
                     help="run `train.py --overfit N` (sanity check) instead of a full run")
     ap.add_argument("--run-name", default=None, help="W&B run name (default: e.g. part2-overfit32)")
@@ -186,10 +189,18 @@ def parse_args():
     bad = [o for o in args.overrides if "=" not in o or " " in o]
     if bad:
         raise SystemExit(f"--set needs KEY=VALUE without spaces: {bad}")
-    if not (PROJECT_DIR / args.config).is_file():
-        raise SystemExit(f"no such config: {args.config}")
-    part = Path(args.config).stem
-    args.run_name = args.run_name or (f"{part}-overfit{args.overfit}" if args.overfit else part)
+    for c in args.config:
+        if not (PROJECT_DIR / c).is_file():
+            raise SystemExit(f"no such config: {c}")
+    if len(set(Path(c).stem for c in args.config)) != len(args.config):
+        raise SystemExit("configs in one job need different file names (each run writes to /opt/ml/model/<name>)")
+    if len(args.config) > 1 and args.run_name:
+        raise SystemExit("--run-name is for one config; a chain names each run after its config")
+    suffix = f"-overfit{args.overfit}" if args.overfit else ""
+    if len(args.config) == 1:
+        args.run_name = args.run_name or Path(args.config[0]).stem + suffix
+    else:  # only names the job; each run's W&B name is its config's name
+        args.run_name = f"chain{len(args.config)}{suffix}"
     return args
 
 
@@ -256,7 +267,7 @@ def main():
 
         # Which run sagemaker_entry.py starts.
         environment = {
-            "DM_CONFIG": args.config,
+            "DM_CONFIG": " ".join(args.config),  # several: trained one after another
             "DM_OVERFIT": str(args.overfit or ""),
             "DM_RUN_NAME": args.run_name,
             "DM_OVERRIDES": " ".join(args.overrides),
@@ -285,7 +296,7 @@ def main():
             # Training job
             base_job_name=job_base,
             environment=environment,
-            max_run=28800,
+            max_run=28800 * len(args.config),  # 8 h per run
 
             disable_profiler=True,
             disable_debugger_hook=True,
@@ -293,9 +304,14 @@ def main():
 
         print("\nReady to submit:")
         print(f"  Entry point: {args.entry}  (hyperparameters {args.hp or 'none'})")
-        print(f"  Run: {args.config}"
-              + (f" --overfit {args.overfit}" if args.overfit else " (full run)")
-              + f", W&B name {args.run_name}")
+        mode = f" --overfit {args.overfit}" if args.overfit else " (full run)"
+        if len(args.config) == 1:
+            print(f"  Run: {args.config[0]}{mode}, W&B name {args.run_name}")
+        else:
+            print(f"  Runs, one after another{mode}:")
+            for c in args.config:
+                print(f"    {c}  (W&B name {Path(c).stem}{f'-overfit{args.overfit}' if args.overfit else ''})")
+        print(f"  Max run time: {8 * len(args.config)} h")
         if args.overrides:
             print(f"  Overrides: {' '.join(args.overrides)}")
         print(f"  GPU: {INSTANCE_TYPE}")

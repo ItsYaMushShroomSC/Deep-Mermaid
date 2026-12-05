@@ -42,7 +42,14 @@ export DM_ROLE=SageMakerMermaidTrainingRole      # or the role's full ARN
 
 python launch_sagemaker.py --config configs/ablations/a1_desc.yaml --overfit 32   # quick sanity check first
 python launch_sagemaker.py --config configs/ablations/a1_desc.yaml                # full run
+
+# several runs one after another in ONE job (useful with a GPU quota of 1)
+python launch_sagemaker.py --config configs/ablations/a1_desc.yaml \
+    configs/ablations/a3_part1_noedge.yaml configs/ablations/a3_part2_noedge.yaml
 ```
+
+- **Chained runs:** each config gets its own W&B run (named after the config) and its own folder in the job's output (`/opt/ml/model/<config name>/`). The job's time limit is 8 h per config.
+- **If one run in a chain fails,** the runs after it still start. The job is marked Failed only if every run failed, because SageMaker uploads the outputs only for a job that succeeds. Check `runs.json` in the output, or the `Summary:` line at the end of the log, to see which runs worked.
 
 - **Logs:** SageMaker AI → Training → Training jobs → your job → *View logs*. W&B gets the same numbers live.
 - **Checkpoints:** `s3://<bucket>/checkpoints/` (synced during the run) and the W&B model artifact (`wandb.log_model`).
