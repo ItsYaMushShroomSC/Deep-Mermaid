@@ -124,6 +124,22 @@ python scripts/compare_runs.py --run baseline=outputs/baseline/<run>/eval/test-t
   - Then score where Node is installed with `python scripts/evaluate.py --score <dir> --no-judge`. This re-scores the saved predictions without generating again.
   - Step-by-step guide for the v10 comparison: [docs/handoff/structured-eval-sagemaker.md](docs/handoff/structured-eval-sagemaker.md), which uses `launch_sagemaker.py --entry sagemaker_eval_entry.py`.
 
+**Ablations** ([plan 008](docs/plans/structured/008-ablations.md)). Each one is a config under `configs/ablations/` (it inherits `part1.yaml` or `part2.yaml` through `base:`) or an `evaluate.py` option:
+```bash
+# A1: renderer reads graph + description (reuses the main Part 1)
+python scripts/train.py --config configs/ablations/a1_desc.yaml
+python scripts/evaluate.py --part1 outputs/part1/<run>/best --part2 outputs/part2-a1-desc/<run>/best --no-judge
+python scripts/evaluate.py --part1 ... --part2 outputs/part2-a1-desc/<run>/best --graphs empty --no-judge  # ignores the graph?
+# A2: rule-based renderer instead of Part 2 (no training); --graphs gold is its upper bound
+python scripts/evaluate.py --part1 outputs/part1/<run>/best --part2 rule --no-judge
+python scripts/evaluate.py --part1 outputs/part1/<run>/best --part2 rule --graphs gold --no-judge
+# A3: no edges: Part 1 predicts entities only, the renderer reads entities + description
+python scripts/train.py --config configs/ablations/a3_part1_noedge.yaml
+python scripts/train.py --config configs/ablations/a3_part2_noedge.yaml
+python scripts/evaluate.py --part1 outputs/part1-a3-noedge/<run>/best --part2 outputs/part2-a3-noedge/<run>/best --no-judge
+```
+Then one blind-judge batch and one `compare_runs.py` table over all runs, as above. On SageMaker: `python launch_sagemaker.py --config configs/ablations/a1_desc.yaml`.
+
 **Checking the judge against humans:**
 ```bash
 python scripts/agreement.py export --predictions <eval dir>/predictions.jsonl --out agreement_sheet.csv

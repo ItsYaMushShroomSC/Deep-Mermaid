@@ -57,6 +57,10 @@ class Graph:
     def from_json(cls, s: str) -> "Graph":
         return cls.from_dict(json.loads(s))
 
+    def without_relations(self) -> "Graph":
+        """The same entities and graph attrs with no relations (ablation A3, plan 008)."""
+        return Graph(self.diagram_type, dict(self.attrs), [Entity(e.kind, e.label, dict(e.attrs)) for e in self.entities], [])
+
 
 _BR = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _WS = re.compile(r"[ \t\r\n]+")

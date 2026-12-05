@@ -1,0 +1,15 @@
+# Ablation A1 (docs/plans/structured/008-ablations.md): the renderer also cross-attends to the
+# frozen Qwen description states, appended to the graph states with a segment embedding.
+# Trained on gold graphs, like the main renderer (decision 1). Everything else: configs/part2.yaml.
+#   python scripts/train.py --config configs/ablations/a1_desc.yaml
+base: ../part2.yaml
+output_dir: outputs/part2-a1-desc
+
+part2:
+  use_description: true
+
+train:
+  cache_encoder: true            # encode train/val descriptions once, train from the cache
+
+wandb:
+  tags: [part2, ablation, a1-desc]

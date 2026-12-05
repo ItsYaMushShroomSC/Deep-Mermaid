@@ -167,15 +167,18 @@ class Part1Criterion:
                 else:
                     parts["label_cos"] = cfg.w_label_cos * (1 - (pred * gold).sum(-1)).mean()
 
-        rel, rel_attr, rel_label, pair_vecs = self.relation_losses(model, so, batch, m)
-        parts["rel"] = cfg.w_rel * rel
-        parts["rel_attr"] = cfg.w_rel_attr * rel_attr
-        if model.rel_label_emb_head is not None and batch.rel_label_emb is not None \
-                and bool(batch.rel_has_label.any()):
-            sel = batch.rel_has_label
-            pred = F.normalize(model.rel_label_emb_head(pair_vecs[sel]).float(), dim=-1)
-            parts["rel_label_nce"] = cfg.w_rel_label * label_nce(pred, batch.rel_label_emb[sel], cfg.label_tau)
-        parts["has_label"] = parts.get("has_label", zero) + cfg.w_has_label * rel_label
+        if cfg.predict_relations:
+            rel, rel_attr, rel_label, pair_vecs = self.relation_losses(model, so, batch, m)
+            parts["rel"] = cfg.w_rel * rel
+            parts["rel_attr"] = cfg.w_rel_attr * rel_attr
+            if model.rel_label_emb_head is not None and batch.rel_label_emb is not None \
+                    and bool(batch.rel_has_label.any()):
+                sel = batch.rel_has_label
+                pred = F.normalize(model.rel_label_emb_head(pair_vecs[sel]).float(), dim=-1)
+                parts["rel_label_nce"] = cfg.w_rel_label * label_nce(pred, batch.rel_label_emb[sel], cfg.label_tau)
+            parts["has_label"] = parts.get("has_label", zero) + cfg.w_has_label * rel_label
+        else:  # ablation A3 (plan 008): entities only, no relation losses
+            pair_vecs = so.q.new_zeros((0, so.q.shape[-1]))
         g = [x for n, lg in so.graph_attrs.items() if (x := _ce(lg, batch.graph_attrs[n])) is not None]
         parts["graph_attr"] = cfg.w_graph_attr * sum(g, zero)
         return parts, pair_vecs
@@ -245,7 +248,7 @@ class Part1Criterion:
         if len(et):
             groups.append((so.q[m.batch[et.owner], m.slot[et.owner]], m.batch[et.owner], et))
         rt = batch.rel_text
-        if len(rt):
+        if len(rt) and self.cfg.predict_relations:
             groups.append((rel_pv[rt.owner], batch.rel_batch[rt.owner], rt))
         gt = batch.graph_text
         if len(gt):

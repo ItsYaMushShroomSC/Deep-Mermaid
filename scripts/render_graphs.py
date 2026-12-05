@@ -49,6 +49,9 @@ def main() -> int:
     model, cfg, _ = load_best(best, device=device)
     if cfg.model.arch != "part2":
         raise SystemExit(f"{best} is a {cfg.model.arch} checkpoint, not Part 2")
+    if cfg.part2.use_description:
+        raise SystemExit(f"{best} also reads the description; evaluate it with "
+                         "scripts/evaluate.py --part1 <ckpt> --part2 <this ckpt> [--graphs gold]")
     tok = load_tokenizer(cfg.model)
 
     if args.graphs:

@@ -77,12 +77,16 @@ class StructuralPredictor(nn.Module):
         self.label_emb_head = nn.Linear(d, hidden_size)
         self.has_label_head = nn.Linear(d, 1)  # decoding writes a label only when this says so
         self.graph_attr_heads = nn.ModuleDict({n: nn.Linear(d, len(h)) for n, h in hv.graph_attrs.items()})
-        self.pair_mlp = nn.Sequential(nn.Linear(3 * d, d), nn.GELU(), nn.Linear(d, d), nn.LayerNorm(d))
-        self.rel_kind_head = nn.Linear(d, len(hv.relation_kind))
-        self.rel_has_label_head = nn.Linear(d, 1)
+        # relation heads; none with predict_relations=false (ablation A3, plan 008)
+        rel = cfg.predict_relations
+        self.pair_mlp = (nn.Sequential(nn.Linear(3 * d, d), nn.GELU(), nn.Linear(d, d), nn.LayerNorm(d))
+                         if rel else None)
+        self.rel_kind_head = nn.Linear(d, len(hv.relation_kind)) if rel else None
+        self.rel_has_label_head = nn.Linear(d, 1) if rel else None
         # only with rel_label_loss=nce, so checkpoints trained without it load unchanged
-        self.rel_label_emb_head = nn.Linear(d, hidden_size) if cfg.rel_label_loss == "nce" else None
-        self.rel_attr_heads = nn.ModuleDict({n: nn.Linear(d, len(h)) for n, h in hv.relation_attrs.items()})
+        self.rel_label_emb_head = nn.Linear(d, hidden_size) if rel and cfg.rel_label_loss == "nce" else None
+        self.rel_attr_heads = nn.ModuleDict({n: nn.Linear(d, len(h)) for n, h in hv.relation_attrs.items()}
+                                            if rel else {})
         self.label_decoder = LabelDecoder(vocab_size, len(hv.fields), d, cfg.label_layers, cfg.n_heads, cfg.d_ff,
                                           cfg.dropout, cfg.label_max_positions)
         nn.init.normal_(self.queries.weight, std=0.02)

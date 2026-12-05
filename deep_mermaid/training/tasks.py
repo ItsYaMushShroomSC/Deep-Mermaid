@@ -166,8 +166,19 @@ class RendererTask(BaselineTask):
 
         self.hv = model.hv
         p2 = self.cfg.part2
-        train_r, val_r = (RenderDataset(datasets[s], model.gt, self.tokenizer, p2.max_graph_len,
-                                        self.cfg.data.max_tgt_len) for s in ("train", "val"))
+        bases = {s: datasets[s] for s in ("train", "val")}
+        if p2.use_description and self.cfg.train.cache_encoder:  # A1/A3: cached description states
+            from deep_mermaid.training.encoder_cache import CachedDataset, build_or_load
+
+            if model.encoder is None:
+                raise ValueError("train.cache_encoder=true needs the frozen encoder; build Part 2 with "
+                                 "load_encoder=True or set train.cache_encoder=false")
+            with accelerator.main_process_first():
+                cache = build_or_load(model.encoder, bases, self.cfg, _tok_name(self.tokenizer), accelerator.device)
+            bases = {s: CachedDataset(bases[s], cache[s]) for s in bases}
+        train_r, val_r = (RenderDataset(bases[s], model.gt, self.tokenizer, p2.max_graph_len,
+                                        self.cfg.data.max_tgt_len, drop_relations=p2.drop_relations,
+                                        use_description=p2.use_description) for s in ("train", "val"))
         self.gen_dataset = val_r
         return train_r, val_r, RenderCollator(train_r.specials)
 

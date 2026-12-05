@@ -1,0 +1,11 @@
+# Ablation A3, Part 1 (docs/plans/structured/008-ablations.md): entities only. No pair head,
+# no relation losses, decoding writes no relations. Everything else: configs/part1.yaml.
+#   python scripts/train.py --config configs/ablations/a3_part1_noedge.yaml
+base: ../part1.yaml
+output_dir: outputs/part1-a3-noedge
+
+part1:
+  predict_relations: false
+
+wandb:
+  tags: [part1, ablation, a3-noedge]
