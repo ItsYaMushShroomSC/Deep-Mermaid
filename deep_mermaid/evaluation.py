@@ -187,25 +187,27 @@ def evaluate(model, cfg: Config, dataset, tokenizer, *, out_dir: str | Path, met
 def evaluate_pipeline(pipeline, cfg: Config, dataset, tokenizer, *, out_dir: str | Path, validate: bool = True,
                       judge: bool = True, yes: bool = False, limit: Optional[int] = None, gold_type: bool = False,
                       batch_size: int = 32, device=None, judge_impl: Optional[Judge] = None,
-                      out: Callable[[str], None] = print) -> dict:
+                      out: Callable[[str], None] = print, graphs: str = "predicted") -> dict:
     """The full structure-aware model (deep_mermaid/pipeline.py) through the same scoring as the baseline
     (plan 007). No loss or perplexity: Part 1 and Part 2 have separate losses (their best val losses are
-    in metrics["checkpoint"]). metrics["pipeline"] holds graph statuses and Part 1's type accuracy."""
+    in metrics["checkpoint"]). metrics["pipeline"] holds graph statuses and Part 1's type accuracy.
+    ``graphs``: render Part 1's graphs (``predicted``), the gold ones or type-only ones (plan 008)."""
     from deep_mermaid.pipeline import pipeline_health
 
     dataset = limit_dataset(dataset, cfg, limit)
     records = pipeline.generate(dataset, tokenizer, cfg.generation, threshold=cfg.part1.exist_threshold,
-                                gold_type=gold_type, batch_size=batch_size, device=device)
+                                gold_type=gold_type, batch_size=batch_size, device=device, graphs=graphs)
     health = pipeline_health(records)
     o = health["overall"]
     out(f"\npipeline: Part 1 type accuracy {100 * o['graph_type_acc']:.1f}%, "
         f"graphs cut {o['cut']}, unserializable {o['unserializable']} (of {o['n']})")
     return score_records(records, cfg, dataset, out_dir=out_dir, meta=pipeline.meta(),
-                         extra={"pipeline": health, "gold_type": gold_type}, validate=validate, judge=judge,
+                         extra={"pipeline": health, "gold_type": gold_type, "graphs": graphs}, validate=validate,
+                         judge=judge,
                          yes=yes, limit=limit, judge_impl=judge_impl, out=out)
 
 
-RESCORE_KEEP = ("loss", "ppl", "pipeline", "gold_type")
+RESCORE_KEEP = ("loss", "ppl", "pipeline", "gold_type", "graphs")
 _SCORED_FIELDS = ("valid", "error", "pred_type", "pred_renamed", "renamed")
 
 
