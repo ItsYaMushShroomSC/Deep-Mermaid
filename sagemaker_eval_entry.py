@@ -39,6 +39,20 @@ JOBS = {
                          "--part2", PART2],
 }
 
+# Ablations (plan 008). The main model M is part1-v10-relnce + part2-v10 (the job above); A1 and A2 reuse
+# M's Part 1. A3's Part 1 was retrained with relnce's entity settings (a3_part1_noedge_nce) to match M.
+PART1_M = ART.format("mermaid-part1-v10-relnce-2026-11-30-17-31-32-895-ogvqem-algo-1")
+PART2_A1 = ART.format("mermaid-chain3-2026-12-05-22-07-35-507-5xhhki-algo-1")      # a1_desc
+PART1_A3 = ART.format("mermaid-a3-part1-noedge-nce-2026-12-08-17-35-59-943-2w37fw-algo-1")  # a3_part1_noedge_nce
+PART2_A3 = ART.format("mermaid-chain3-2026-12-05-22-07-35-507-pb42o3-algo-1")      # a3_part2_noedge
+JOBS.update({
+    "a1-desc": ["--part1", PART1_M, "--part2", PART2_A1],
+    "a1-desc-emptygraph": ["--part1", PART1_M, "--part2", PART2_A1, "--graphs", "empty"],
+    "a2-rule": ["--part1", PART1_M, "--part2", "rule"],
+    "a2-rule-goldgraph": ["--part1", PART1_M, "--part2", "rule", "--graphs", "gold"],
+    "a3-noedge": ["--part1", PART1_A3, "--part2", PART2_A3],
+})
+
 
 def load_secrets() -> None:
     """HF and W&B credentials from AWS Secrets Manager (same secrets as sagemaker_entry.py). Never printed."""
