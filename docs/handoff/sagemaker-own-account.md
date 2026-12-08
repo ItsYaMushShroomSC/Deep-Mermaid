@@ -33,7 +33,7 @@ Do everything in **one region**, e.g. `us-east-2`.
 
 ```bash
 git clone https://github.com/ItsYaMushShroomSC/Deep-Mermaid && cd Deep-Mermaid
-pip install sagemaker boto3
+pip install "sagemaker>=2.200,<3" boto3   # the launcher uses the v2 API; v3 removed it
 
 export DM_REGION=us-east-2
 export DM_BUCKET=sagemaker-mermaid-<account id>

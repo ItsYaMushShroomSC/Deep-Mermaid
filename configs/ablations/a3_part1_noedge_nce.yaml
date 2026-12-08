@@ -1,0 +1,15 @@
+# Ablation A3, Part 1, matched to the main model M = part1-v10-relnce (docs/plans/structured/008-ablations.md).
+# Entities only (no pair head, no relation losses), with relnce's entity settings: nce label loss and
+# no_object/none weights 0.5. relnce's rel_label_loss is a relation loss, so it is off here anyway.
+#   python scripts/train.py --config configs/ablations/a3_part1_noedge_nce.yaml
+base: ../part1.yaml
+output_dir: outputs/part1-a3-noedge-nce
+
+part1:
+  predict_relations: false
+  label_loss: nce
+  no_object_weight: 0.5
+  none_weight: 0.5
+
+wandb:
+  tags: [part1, ablation, a3-noedge, nce]
